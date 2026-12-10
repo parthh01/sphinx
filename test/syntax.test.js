@@ -37,6 +37,9 @@ test('JavaScript and TypeScript: definitions, calls, types, keys, regexes, templ
   assert.deepEqual(colors('return <Panel title="x" open={true} />;', 'js'), [['kw', 'return'], ['tag', 'Panel'], ['attr', 'title'], ['str', '"x"'], ['attr', 'open'], ['lit', 'true']]);
   assert.deepEqual(colors('@Component({ selector: "x" })', 'js'), [['meta', '@Component'], ['str', '"x"']]);
   assert.deepEqual(colors('"a\\n\\"b"', 'js'), [['str', '"a'], ['esc', '\\n\\"'], ['str', 'b"']]);
+  assert.deepEqual(colors('const of = 12; const result = of / 2 / 3;', 'js'), [['kw', 'const'], ['num', '12'], ['kw', 'const'], ['num', '2'], ['num', '3']], 'a contextual keyword used as a name divides');
+  assert.deepEqual(colors('for (const x of /a/g.exec(s)) type = x as Id', 'js'), [['kw', 'for'], ['kw', 'const'], ['kw', 'of'], ['re', '/a/g'], ['fn', 'exec'], ['kw', 'as'], ['type', 'Id']], 'after an operand it is still a keyword');
+  assert.deepEqual(colors('return /x/ ; type Id = string', 'js'), [['kw', 'return'], ['re', '/x/'], ['kw', 'type'], ['type', 'Id'], ['type', 'string']]);
 });
 
 test('other languages: Python, shell, Dockerfile, Go, Rust, C, CSS, SQL', () => {
@@ -69,18 +72,43 @@ test('Markdown and HTML: structure, inline code, links, fenced code in its own l
   assert.deepEqual(colors('- Run `npm i` and **restart**, see [docs](https://x.y/z).', 'md'),
     [['kw', '-'], ['str', '`npm i`'], ['strong', '**restart**'], ['attr', 'docs'], ['com', '(https://x.y/z)']]);
   let r = highlightLine('```js', 'md');
-  assert.equal(r.state, 'fence:js|');
+  assert.equal(r.state, 'fence:`3:js|');
   r = highlightLine('const a = `x', 'md', r.state);
   assert.deepEqual(typed(r.tokens), [['kw', 'const'], ['str', '`x']]);
   r = highlightLine('y` // done', 'md', r.state);
   assert.deepEqual(typed(r.tokens), [['str', 'y`'], ['com', '// done']], 'the fenced language keeps its own multi-line state');
   assert.deepEqual(typed(highlightLine('```', 'md', r.state).tokens), [['com', '```']]);
   assert.equal(highlightLine('```', 'md', r.state).state, '');
-  assert.equal(highlightLine('```md', 'md').state, 'fence:|', 'a Markdown fence inside Markdown stays plain');
+  assert.equal(highlightLine('```md', 'md').state, 'fence:`3:|', 'a Markdown fence inside Markdown stays plain');
+  r = highlightLine('````text', 'md');
+  for (const line of ['```', '~~~~', '````x']) {
+    r = highlightLine(line, 'md', r.state);
+    assert.equal(r.state, 'fence:`4:|', `${line} does not close a four-backtick fence`);
+  }
+  assert.equal(highlightLine('  `````  ', 'md', r.state).state, '', 'a longer run of the same character closes it');
+  assert.equal(highlightLine('```', 'md', highlightLine('~~~', 'md').state).state, 'fence:~3:|', 'backticks do not close a tilde fence');
   assert.deepEqual(colors('<a href="x" data-id=\'1\'>Tom &amp; Jerry</a>', 'html'), [['tag', 'a'], ['attr', 'href'], ['str', '"x"'], ['attr', 'data-id'], ['str', "'1'"], ['esc', '&amp;'], ['tag', 'a']]);
   r = highlightLine('<div class="x"', 'html');
   assert.equal(r.state, 'tag');
   assert.deepEqual(typed(highlightLine('  id="y">text', 'html', r.state).tokens), [['attr', 'id'], ['str', '"y"']]);
+  r = highlightLine('<div title="first', 'html');
+  assert.equal(r.state, 'tag"');
+  r = highlightLine('second > third">ok', 'html', r.state);
+  assert.deepEqual(typed(r.tokens), [['str', 'second > third"']], 'a > inside a multi-line attribute value does not end the tag');
+  assert.equal(r.state, '');
+  let state = '';
+  const html = ['<script type="module"', '  data-x="a>b">', 'const s = "<!--";', '</SCRIPT>', '<div>ok</div>'].map(line => {
+    r = highlightLine(line, 'html', state); state = r.state; return [typed(r.tokens), r.state];
+  });
+  assert.deepEqual(html, [
+    [[['tag', 'script'], ['attr', 'type'], ['str', '"module"']], 'tag-script'],
+    [[['attr', 'data-x'], ['str', '"a>b"']], 'raw-script'],
+    [[], 'raw-script'],
+    [[['tag', 'SCRIPT']], ''],
+    [[['tag', 'div'], ['tag', 'div']], ''],
+  ], 'a script body stays plain, and <!-- inside it opens no comment');
+  assert.deepEqual(colors('<style>a { b: c }</style><!-- x -->', 'html'), [['tag', 'style'], ['tag', 'style'], ['com', '<!-- x -->']]);
+  assert.equal(highlightLine('<script src="x" />', 'html').state, '', 'a self-closed script has no body');
 });
 
 test('block comments, multi-line strings and templates carry their state to the next line', () => {
@@ -94,6 +122,11 @@ test('block comments, multi-line strings and templates carry their state to the 
   assert.equal(r.state, 'tpl:t.c1');
   r = highlightLine('})} third` + 1', 'js', r.state);
   assert.deepEqual(typed(r.tokens), [['esc', '}'], ['str', ' third`'], ['num', '1']]);
+  assert.equal(r.state, '');
+  r = highlightLine('const s = `a ${ /* note', 'js');
+  assert.equal(r.state, 'block;t.c0');
+  r = highlightLine('*/ 1} b`;', 'js', r.state);
+  assert.deepEqual(typed(r.tokens), [['com', '*/'], ['num', '1'], ['esc', '}'], ['str', ' b`']], 'a comment inside ${…} closes back into the template');
   assert.equal(r.state, '');
   r = highlightLine('def f():  """Doc', 'py');
   assert.equal(r.state, 'str:"""');
@@ -143,11 +176,14 @@ test('any input comes back as the same text, split only into known token types',
 test('pathological input stays linear and long lines stay plain', () => {
   const long = 'a'.repeat(MAX_LINE + 1);
   assert.deepEqual(highlightLine(long, 'js').tokens, [['', long]]);
+  assert.equal(highlightLine(long, 'js', 'block').state, 'block', 'a long line inside a comment leaves it open');
+  assert.equal(highlightLine(long + '*/', 'js', 'block').state, '', 'a long line can close a comment');
+  assert.equal(highlightLine(long + '/*', 'js').state, 'block', 'or open one');
   const near = text => text.repeat(Math.floor((MAX_LINE - 1) / text.length));
   const lines = ['"\\', '/*', '`${', '${', '1.', '\\', "'''", '/[', '(/', '<a', '[', '[](', '*a', '**', '`', '<!--', '$(', '${#', '#[', '@a', 'x:', '- ', '&a'].map(near);
   for (const line of lines) assert.ok(line.length < MAX_LINE);
   const started = performance.now();
-  for (const lang of LANGUAGES) for (const line of lines) for (const state of ['', 'block', 'tpl:t', 'fence:js|', 'tag', 'html-com']) highlightLine(line, lang, state);
+  for (const lang of LANGUAGES) for (const line of lines) for (const state of ['', 'block', 'block;t.c0', 'tpl:t', 'fence:`3:js|', 'tag', 'tag-script"', 'raw-style', 'html-com']) highlightLine(line, lang, state);
   const elapsed = performance.now() - started;
   // About 2,800 near-limit lines (~5.5 MB). A scanner that backtracks or repeats a failed
   // search would take seconds to minutes here.

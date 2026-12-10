@@ -551,14 +551,15 @@ async function openFile(path,{show=false,range,quiet=false}={}){
 function rowsOf(d){return (d?.hunks||[]).flatMap(h=>h.rows);}
 // Syntax colors. The tokenizer (src/syntax.js) returns [type,text] pairs, never markup: each
 // token enters the cell as a text node or a span built with textContent. Old and new sides keep
-// their own open-comment/string state; each hunk starts from a guess, since the lines before it are unknown.
+// their own open-comment/string state. A side that starts at line 1 starts empty; otherwise a hunk
+// starts from a guess, since the lines before it are unknown.
 const SYNTAX=(${syntaxHighlighter.toString()})();let colors=true;
 function painter(path){
  const lang=colors?SYNTAX.languageOf(path):null;let hunk,old='',now='';
  return (row,from)=>{
   const td=el('td','code'),suffix=row.noNewline?'  ⏎ no newline at end of file':'';
   if(!lang){td.textContent=row.text+suffix;return td;}
-  if(hunk!==from){hunk=from;old=now=SYNTAX.guessState(row.text,lang);}
+  if(hunk!==from){hunk=from;const guess=SYNTAX.guessState(row.text,lang);old=from.oldStart>1?guess:'';now=from.newStart>1?guess:'';}
   const before=row.type==='deletion'?old:now,result=SYNTAX.highlightLine(row.text,lang,before);
   if(row.type==='deletion')old=result.state;
   else{if(row.type==='context')old=old===before?result.state:SYNTAX.highlightLine(row.text,lang,old).state;now=result.state;}

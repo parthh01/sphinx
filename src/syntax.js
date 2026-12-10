@@ -9,7 +9,8 @@
  * Every scanner walks a line once, character by character, without regular
  * expressions. Lookaheads are either bounded by a small constant or, when a
  * search for a closing delimiter fails, remembered so it is never repeated on
- * that line. Lines longer than MAX_LINE are left plain. Hostile input therefore
+ * that line. Lines longer than MAX_LINE are left plain, though still scanned for
+ * the state they carry to the next line. Hostile input therefore
  * costs time linear in its length and cannot stall the page.
  */
 export function syntaxHighlighter() {
@@ -44,11 +45,12 @@ export function syntaxHighlighter() {
   };
   const DEFINES_FN = words('function def fn func fun sub');
   const DEFINES_TYPE = words('class interface struct enum trait type impl extends implements new record union protocol extension typealias object');
-  const COMMAND_AFTER = words('then do else elif if while until time exec sudo RUN CMD ENTRYPOINT');
+  const INFIX = words('as from of satisfies');
+  const COMMAND_AFTER =words('then do else elif if while until time exec sudo RUN CMD ENTRYPOINT');
   const C_LIKE = { line: ['//'], block: true, quotes: '"\'' };
   const sh = { kw: KW.sh, line: ['#'], hashAfterSpace: true, quotes: '"\'', rawSingle: true, vars: 'sh', command: true, noCaps: true };
   const LANGS = {
-    js: { ...C_LIKE, kw: KW.js, types: TYPES.js, quotes: '"\'`', template: true, regex: true, jsx: true, decorators: true, keysAtStart: true },
+    js: { ...C_LIKE, kw: KW.js, types: TYPES.js, quotes: '"\'`', template: true, regex: true, jsx: true, decorators: true, keysAtStart: true, contextual: words('abstract as async declare from keyof of readonly satisfies type') },
     jsonc: { ...C_LIKE, kw: NONE, quotes: '"', keys: true, noCaps: true },
     py: { kw: KW.py, types: TYPES.py, line: ['#'], quotes: '"\'', triple: true, prefixes: true, decorators: true, keys: true, keysAtStart: true },
     sh,
@@ -153,16 +155,22 @@ export function syntaxHighlighter() {
   }
 
   // States carried between lines are short strings made here, never taken from input:
-  // '' nothing open · 'block' a /* comment · 'str:<delimiter>' a multi-line string ·
+  // '' nothing open · 'block' a /* comment · 'block;<frames>' one inside template code ·
+  // 'str:<delimiter>' a multi-line string ·
   // 'tpl:<frames>' JS template literals (t = template text, c<n> = ${…} code at brace depth n) ·
-  // 'html-com' and 'tag' in HTML · 'fence:<lang>|<inner state>' a Markdown code block.
+  // 'html-com', 'tag[-script|-style]["|']' and 'raw-script|raw-style' in HTML ·
+  // 'fence:<` or ~><length>:<lang>|<inner state>' a Markdown code block.
+  const framesOf = stack => stack.map(frame => frame.k === 't' ? 't' : 'c' + Math.min(frame.d, 9)).join('.');
+  const parseFrames = text => text.split('.').map(frame => frame === 't' ? { k: 't' } : { k: 'c', d: Number(frame.slice(1)) || 0 });
   function codeLine(value, spec, state, push) {
     const n = value.length;
     let i = 0, stack = [], prev = 'start', defines = '', commandPos = Boolean(spec.command), inTag = false, noRegex = false, noJsx = false;
-    if (state === 'block') {
+    if (state === 'block' || state.startsWith('block;')) {
       const end = value.indexOf('*/');
-      if (end < 0) { push('com', value); return 'block'; }
+      if (end < 0) { push('com', value); return state; }
       push('com', value.slice(0, end + 2)); i = end + 2;
+      // A comment opened inside ${…} closes back into the template it interrupted.
+      if (state !== 'block') stack = parseFrames(state.slice(6));
     } else if (state.startsWith('str:')) {
       const delimiter = state.slice(4), escapes = delimiter !== '`' && delimiter !== "'''";
       const end = closeOf(value, 0, delimiter, escapes);
@@ -170,7 +178,7 @@ export function syntaxHighlighter() {
       if (end < 0) return state;
       i = end; prev = 'str';
     } else if (state.startsWith('tpl:')) {
-      stack = state.slice(4).split('.').map(frame => frame === 't' ? { k: 't' } : { k: 'c', d: Number(frame.slice(1)) || 0 });
+      stack = parseFrames(state.slice(4));
     }
     const first = (() => { let j = 0; while (j < n && isSpace(value.charCodeAt(j))) j++; return j; })();
     // Line-level forms: YAML and TOML keys, TOML tables, C preprocessor lines.
@@ -229,7 +237,7 @@ export function syntaxHighlighter() {
       }
       if (spec.block && value.startsWith('/*', i)) {
         const end = value.indexOf('*/', i + 2);
-        if (end < 0) { push('com', value.slice(i)); return 'block'; }
+        if (end < 0) { push('com', value.slice(i)); return stack.length ? 'block;' + framesOf(stack) : 'block'; }
         push('com', value.slice(i, end + 2)); i = end + 2; continue;
       }
       if (spec.attrs && ch === '#' && (value[i + 1] === '[' || (value[i + 1] === '!' && value[i + 2] === '['))) {
@@ -337,7 +345,12 @@ export function syntaxHighlighter() {
         let k = e; while (k < n && k - e < 8 && isSpace(value.charCodeAt(k))) k++;
         const next = value[k];
         let type = '';
-        const keyword = !member && spec.kw.has(lower);
+        // A contextual keyword (of, type, as, …) followed by an operator is a name: in
+        // `of / 2 / 3` the slashes divide, and `type = 1` assigns. An infix one right after
+        // an operand stays a keyword: `x of /re/`.
+        const operand = prev === 'word' || prev === 'close' || prev === 'str' || prev === 'num';
+        const keyword = !member && spec.kw.has(lower) && !(spec.contextual && spec.contextual.has(lower) && next !== undefined
+          && '=/)],;.?:%+->&|^!}'.includes(next) && !(operand && INFIX.has(lower)));
         if (keyword) type = 'kw';
         else if (defines) type = defines;
         else if (inTag && value[e] === '=') type = 'attr';
@@ -372,7 +385,7 @@ export function syntaxHighlighter() {
       push('', ch); i++;
       prev = ch === ')' || ch === ']' || ch === '}' ? 'close' : 'op';
     }
-    if (stack.length) return 'tpl:' + stack.map(frame => frame.k === 't' ? 't' : 'c' + Math.min(frame.d, 9)).join('.');
+    if (stack.length) return 'tpl:' + framesOf(stack);
     return '';
   }
 
@@ -380,12 +393,16 @@ export function syntaxHighlighter() {
   function markdownLine(value, state, push, depth) {
     const n = value.length;
     let first = 0; while (first < n && isSpace(value.charCodeAt(first))) first++;
-    const fence = value.startsWith('```', first) || value.startsWith('~~~', first);
+    const mark = value[first] === '`' || value[first] === '~' ? value[first] : '';
+    let run = first; while (mark && run < n && value[run] === mark) run++;
+    const fence = run - first >= 3;
     if (state.startsWith('fence:')) {
-      if (fence) { push('com', value); return ''; }
-      const bar = state.indexOf('|'), lang = state.slice(6, bar), inner = state.slice(bar + 1);
-      if (!lang) { push('str', value); return state; }
-      return 'fence:' + lang + '|' + lineInto(value, lang, inner, push, depth + 1);
+      // Only a run of the opener's character, at least as long, with nothing after it, closes.
+      const colon = state.indexOf(':', 6), bar = state.indexOf('|'), lang = state.slice(colon + 1, bar), inner = state.slice(bar + 1);
+      let rest = run; while (rest < n && isSpace(value.charCodeAt(rest))) rest++;
+      if (fence && mark === state[6] && run - first >= Number(state.slice(7, colon)) && rest === n) { push('com', value); return ''; }
+      if (!lang || !Object.hasOwn(LANGS, lang)) { push('str', value); return state; }
+      return state.slice(0, bar + 1) + lineInto(value, lang, inner, push, depth + 1);
     }
     if (state === 'html-com') {
       const end = value.indexOf('-->');
@@ -394,12 +411,11 @@ export function syntaxHighlighter() {
       return inlineMarkdown(value, end + 3, push);
     }
     if (fence) {
-      let j = first + 3; while (j < n && (value[j] === '`' || value[j] === '~')) j++;
-      while (j < n && isSpace(value.charCodeAt(j))) j++;
+      let j = run; while (j < n && isSpace(value.charCodeAt(j))) j++;
       let e = j; while (e < n && !isSpace(value.charCodeAt(e)) && value[e] !== '{' && value[e] !== ',') e++;
       const lang = depth < 1 ? fenceLanguage(value.slice(j, e)) : null;
       push('com', value);
-      return 'fence:' + (lang && LANGS[lang].mode !== 'md' ? lang : '') + '|';
+      return 'fence:' + (mark === '`' ? '`' : '~') + Math.min(run - first, 99) + ':' + (lang && LANGS[lang].mode !== 'md' ? lang : '') + '|';
     }
     if (value[first] === '#') {
       let j = first; while (j < n && value[j] === '#') j++;
@@ -462,9 +478,21 @@ export function syntaxHighlighter() {
   }
 
   // HTML, XML, SVG: tags, attributes, quoted values, comments, entities. Script and style bodies stay plain.
+  // The state names the open raw-text element and attribute quote with constants, never input text.
   function htmlLine(value, state, push) {
     const n = value.length;
-    let i = 0, inTag = state === 'tag';
+    let i = 0, inTag = state.startsWith('tag'), opening = '', raw = state === 'raw-script' ? 'script' : state === 'raw-style' ? 'style' : '';
+    if (inTag) {
+      opening = state.startsWith('tag-script') ? 'script' : state.startsWith('tag-style') ? 'style' : '';
+      const quote = state.endsWith('"') ? '"' : state.endsWith("'") ? "'" : '';
+      if (quote) {
+        // An attribute value left open on an earlier line: a > inside it does not end the tag.
+        const end = closeOf(value, 0, quote, false);
+        push('str', value.slice(0, end < 0 ? n : end));
+        if (end < 0) return state;
+        i = end;
+      }
+    }
     if (state === 'html-com') {
       const end = value.indexOf('-->');
       if (end < 0) { push('com', value); return 'html-com'; }
@@ -472,6 +500,18 @@ export function syntaxHighlighter() {
     }
     while (i < n) {
       const ch = value[i];
+      if (raw) {
+        // A script or style body is plain up to its closing tag; <!-- inside it is not a comment.
+        let end = i;
+        for (; end < n; end++) {
+          if (value[end] !== '<' || value[end + 1] !== '/') continue;
+          let k = 0; while (k < raw.length && (value[end + 2 + k] || '').toLowerCase() === raw[k]) k++;
+          if (k === raw.length && !isWord(value.charCodeAt(end + 2 + k))) break;
+        }
+        push('', value.slice(i, end)); i = end;
+        if (end >= n) return 'raw-' + raw;
+        raw = ''; continue;
+      }
       if (!inTag) {
         if (value.startsWith('<!--', i)) {
           const end = value.indexOf('-->', i + 4);
@@ -481,6 +521,8 @@ export function syntaxHighlighter() {
         if (ch === '<' && (isWordStart(value.charCodeAt(i + 1)) || value[i + 1] === '/' || value[i + 1] === '!' || value[i + 1] === '?')) {
           let j = i + 1; while (j < n && (value[j] === '/' || value[j] === '!' || value[j] === '?')) j++;
           let e = j; while (e < n && (isWord(value.charCodeAt(e)) || value[e] === '-' || value[e] === ':' || value[e] === '.')) e++;
+          const name = j === i + 1 ? value.slice(j, e).toLowerCase() : '';
+          opening = name === 'script' ? 'script' : name === 'style' ? 'style' : '';
           push('', value.slice(i, j)); push('tag', value.slice(j, e)); i = e; inTag = true; continue;
         }
         if (ch === '&') {
@@ -490,17 +532,22 @@ export function syntaxHighlighter() {
         push('', ch); i++; continue;
       }
       if (ch === '>' || (ch === '/' && value[i + 1] === '>') || (ch === '?' && value[i + 1] === '>')) {
-        const e = ch === '>' ? i + 1 : i + 2; push('', value.slice(i, e)); i = e; inTag = false; continue;
+        const e = ch === '>' ? i + 1 : i + 2; push('', value.slice(i, e)); i = e; inTag = false;
+        if (ch === '>') raw = opening;
+        opening = ''; continue;
       }
       if (ch === '"' || ch === "'") {
         const end = closeOf(value, i + 1, ch, false);
-        push('str', value.slice(i, end < 0 ? n : end)); i = end < 0 ? n : end; continue;
+        push('str', value.slice(i, end < 0 ? n : end));
+        if (end < 0) return 'tag' + (opening ? '-' + opening : '') + (ch === '"' ? '"' : "'");
+        i = end; continue;
       }
       if (isSpace(value.charCodeAt(i)) || ch === '=') { push('', ch); i++; continue; }
       let e = i + 1; while (e < n && !isSpace(value.charCodeAt(e)) && !'=>"\'/'.includes(value[e])) e++;
       push('attr', value.slice(i, e)); i = e;
     }
-    return inTag ? 'tag' : '';
+    if (raw) return 'raw-' + raw;
+    return inTag ? 'tag' + (opening ? '-' + opening : '') : '';
   }
 
   function lineInto(text, lang, state, push, depth = 0) {
@@ -516,9 +563,11 @@ export function syntaxHighlighter() {
   function highlightLine(text, lang, state = '') {
     const value = String(text ?? '');
     const { tokens, push } = tokenList();
-    if (!Object.hasOwn(LANGS, lang) || value.length > MAX_LINE) return { tokens: value ? [['', value]] : [], state: '' };
-    const next = lineInto(value, lang, typeof state === 'string' ? state : '', push);
-    return { tokens, state: next };
+    const before = typeof state === 'string' ? state : '';
+    if (!Object.hasOwn(LANGS, lang)) return { tokens: value ? [['', value]] : [], state: '' };
+    // A long line stays plain, but is still scanned (in linear time) for what it opens or closes.
+    if (value.length > MAX_LINE) return { tokens: [['', value]], state: lineInto(value, lang, before, () => {}) };
+    return { tokens, state: lineInto(value, lang, before, push) };
   }
 
   // A hunk starts without knowing what earlier lines left open. A line that opens

@@ -328,6 +328,25 @@ test('diff code is colored with text-only spans, per side, and the colors can be
   assert.equal(cells()[0].textContent, rows[0].text);
 });
 
+test('a diff side that starts at line 1 has nothing open; a later hunk guesses', async () => {
+  const files = [{ path: 'src/a.css', status: 'added', binary: false, additions: 2, deletions: 0 }];
+  const hunks = [
+    { oldStart: 0, oldLines: 0, newStart: 1, newLines: 2, rows: [{ type: 'addition', old: null, new: 1, text: '* button { color: red; }' }, { type: 'addition', old: null, new: 2, text: 'a { color: blue; }' }] },
+    { oldStart: 40, oldLines: 0, newStart: 40, newLines: 1, rows: [{ type: 'addition', old: null, new: 40, text: '* a note */ b { color: red; }' }] },
+  ];
+  const p = page(async url => {
+    if (url.includes('/change?')) return { ok: true, json: async () => ({ status: 'ready', id: question.id, header, totals, files, listed: files.length }) };
+    return { ok: true, json: async () => ({ path: 'src/a.css', status: 'added', binary: false, additions: 3, deletions: 0, context: '3', truncated: null, note: null, hunks }) };
+  });
+  p.update(withChange); await flush();
+  fileButtons(p)[0].onclick(); await flush();
+  const cells = p.nodes['diff-body'].children[0].children[0].children.filter(row => row.className !== 'hunk' && row.className !== 'gap').map(row => row.children[4]);
+  const types = cell => cell.children.filter(part => typeof part !== 'string').map(part => part.className);
+  assert.ok(!types(cells[0]).includes('tk-com'), 'a file that starts with a universal selector is not a comment');
+  assert.ok(types(cells[1]).includes('tk-prop'));
+  assert.equal(types(cells[2])[0], 'tk-com', 'a hunk with unknown lines before it still guesses');
+});
+
 test('unavailable change data or evidence keeps the question answerable with an honest fallback', async () => {
   const p = page();
   p.update({ ...question, change: { status: 'unavailable', reason: 'The checkpoint’s Git objects are unavailable.' }, evidence: { questionId: 'q1', refs: [] } });
