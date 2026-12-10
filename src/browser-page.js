@@ -1,5 +1,6 @@
 import { sphinxMark } from './logo.js';
 import { VERSION } from './version.js';
+import { syntaxHighlighter } from './syntax.js';
 /** Static UI only. Model-authored content always enters the DOM as textContent. */
 export function browserPage({ token, nonce }) {
   return `<!doctype html>
@@ -52,6 +53,7 @@ table.diff{border-collapse:collapse;font:12.5px/1.55 var(--mono);min-width:100%;
 .diff tr.addition{background:var(--add)}.diff tr.addition .sign{color:var(--add-ink)}.diff tr.deletion{background:var(--del)}.diff tr.deletion .sign{color:var(--del-ink)}
 .diff tr.evidence .mark{background:var(--mark);box-shadow:inset 3px 0 0 var(--amber)}.diff tr.evidence .num{color:var(--ink)}
 .diff tr.hunk td{background:#f1ece5;color:var(--muted);padding:3px 12px;white-space:pre-wrap;overflow-wrap:anywhere}.diff tr.gap td{background:#f7f3ee;color:var(--muted);padding:2px 12px;font-family:inherit}
+.diff .tk-kw{color:#7a3b9e}.diff .tk-str{color:#1d6b4f}.diff .tk-com{color:#6b6259;font-style:italic}.diff .tk-num,.diff .tk-lit{color:#1b5e9a}.diffactions button[aria-pressed=true]{background:#efe5d8}
 .diff tr:focus{outline:2px solid var(--focus);outline-offset:-2px}.legend{font-size:12px;color:var(--muted);margin:0;padding:6px 16px;border-bottom:1px solid var(--line)}
 main{width:100%;padding:0 20px;display:flex;flex-direction:column;min-height:0}
 .evidence{flex-shrink:0;border-top:1px solid var(--line);padding:10px 0 4px;max-height:34%;overflow-y:auto}.evidence ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:4px}
@@ -119,7 +121,7 @@ footer{flex-shrink:0;display:flex;flex-wrap:wrap;gap:2px 8px;padding:0 0 14px;co
 <ul id="file-list" class="filelist" aria-label="Files"></ul><p id="files-note" class="pane-note"></p></aside>
 <section id="diff-pane" class="pane" aria-label="Diff">
 <div class="diffhead"><div><h2 id="diff-title">No file selected</h2><p id="diff-meta">Browse the change by opening a file above. Show hint marks the code behind the question.</p></div>
-<div class="diffactions"><button id="context-more" type="button" hidden>More context</button><button id="context-all" type="button" hidden>Full file</button><button id="back-question" type="button">Back to question</button></div></div>
+<div class="diffactions"><button id="context-more" type="button" hidden>More context</button><button id="context-all" type="button" hidden>Full file</button><button id="colors" type="button" aria-pressed="true" hidden>Syntax colors</button><button id="back-question" type="button">Back to question</button></div></div>
 <p id="diff-legend" class="legend" hidden>+ added · − removed · ▸ lines the reviewer read for the current question</p>
 <p id="diff-note" class="pane-note" role="status" hidden></p><div id="diff-body" class="diffbody"></div></section>
 <main id="question-pane" class="pane" aria-label="Question">
@@ -547,6 +549,26 @@ async function openFile(path,{show=false,range,quiet=false}={}){
  }catch{if(seq===diffSeq){$('diff-meta').textContent='';$('diff-note').textContent='The diff could not be loaded. Your answer is unaffected.';$('diff-note').hidden=false;}}
 }
 function rowsOf(d){return (d?.hunks||[]).flatMap(h=>h.rows);}
+// Syntax colors. The tokenizer (src/syntax.js) returns [type,text] pairs, never markup: each
+// token enters the cell as a text node or a span built with textContent. Old and new sides keep
+// their own open-comment/string state, reset at each hunk because the lines between are unknown.
+const SYNTAX=(${syntaxHighlighter.toString()})();let colors=true;
+function painter(path){
+ const lang=colors?SYNTAX.languageOf(path):null;let hunk,old='',now='';
+ return (row,from)=>{
+  const td=el('td','code'),suffix=row.noNewline?'  ⏎ no newline at end of file':'';
+  if(!lang){td.textContent=row.text+suffix;return td;}
+  if(hunk!==from){hunk=from;old='';now='';}
+  const before=row.type==='deletion'?old:now,result=SYNTAX.highlightLine(row.text,lang,before);
+  if(row.type==='deletion')old=result.state;
+  else{if(row.type==='context')old=old===before?result.state:SYNTAX.highlightLine(row.text,lang,old).state;now=result.state;}
+  const tokens=result.tokens;
+  if(!tokens.some(([type])=>type)){td.textContent=row.text+suffix;return td;}
+  for(const [type,part] of tokens)td.append(type?el('span','tk-'+type,part):part);
+  if(suffix)td.append(suffix);
+  return td;
+ };
+}
 function visible(range){return rowsOf(diff).some(row=>row[range.side]!=null&&row[range.side]>=range.start&&row[range.side]<=range.end);}
 function marked(row,ranges){return ranges.some(r=>row[r.side]!=null&&row[r.side]>=r.start&&row[r.side]<=r.end);}
 function drawDiff(focus,quiet=false){
@@ -561,7 +583,7 @@ function drawDiff(focus,quiet=false){
  $('context-more').hidden=$('context-all').hidden=!d.hunks.length||level==='all';
  $('diff-legend').hidden=!d.hunks.length;
  const table=el('table','diff'),body=el('tbody');table.append(body);table.setAttribute('aria-label','Diff of '+d.path);
- let previous,first;
+ let previous,first;const paint=painter(d.path);$('colors').hidden=!d.hunks.length||!SYNTAX.languageOf(d.path);
  for(const hunk of d.hunks){
   const hiddenLines=previous?hunk.newStart-(previous.newStart+previous.newLines):Math.max(hunk.newStart,hunk.oldStart)-1;
   if(hiddenLines>0&&level!=='all'){const tr=el('tr','gap'),td=el('td',null,'⋯ '+plural(hiddenLines,'unchanged line')+' not shown');td.colSpan=5;tr.append(td);body.append(tr);}
@@ -570,7 +592,7 @@ function drawDiff(focus,quiet=false){
    const hit=ranges.length&&marked(row,ranges);
    const tr=el('tr',row.type+(hit?' evidence':''));
    const sign=row.type==='addition'?'+':row.type==='deletion'?'−':' ';
-   tr.append(el('td','mark',hit?'▸':''),el('td','num',row.old??''),el('td','num',row.new??''),el('td','sign',sign),el('td','code',row.text+(row.noNewline?'  ⏎ no newline at end of file':'')));
+   tr.append(el('td','mark',hit?'▸':''),el('td','num',row.old??''),el('td','num',row.new??''),el('td','sign',sign),paint(row,hunk));
    tr.setAttribute('aria-label',(row.type==='addition'?'Added line '+row.new:row.type==='deletion'?'Removed line '+row.old:'Unchanged line '+row.new)+(hit?', read by the reviewer for this question':''));
    if(hit&&!first&&focus&&marked(row,[focus]))first=tr;
    body.append(tr);
@@ -584,6 +606,7 @@ function drawDiff(focus,quiet=false){
 }
 $('context-more').onclick=()=>{if(!diff)return;const now=contextFor.get(diff.path)||'3';contextFor.set(diff.path,now==='3'?'25':'all');openFile(diff.path);};
 $('context-all').onclick=()=>{if(!diff)return;contextFor.set(diff.path,'all');openFile(diff.path);};
+$('colors').onclick=()=>{colors=!colors;$('colors').setAttribute('aria-pressed',String(colors));if(diff)drawDiff(undefined,true);announce(colors?'Syntax colors on.':'Syntax colors off.');};
 function rangeText(r){return (r.side==='old'?'old ':'')+'line'+(r.end>r.start?'s '+r.start+'–'+r.end:' '+r.start);}
 function evidenceList(){
  const active=current&&['question','working'].includes(current.phase)&&current.question&&hinted;

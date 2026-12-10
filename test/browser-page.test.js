@@ -294,6 +294,40 @@ test('evidence links open the cited hunk with non-color markers and label unchan
   assert.equal(p.nodes['diff-legend'].hidden, false);
 });
 
+test('diff code is colored with text-only spans, per side, and the colors can be switched off', async () => {
+  const files = [{ path: 'src/a.js', status: 'modified', binary: false, additions: 2, deletions: 1 }, { path: 'notes.md', status: 'modified', binary: false, additions: 1, deletions: 0 }];
+  const rows = [
+    { type: 'context', old: 1, new: 1, text: 'const x = "</script><img src=x onerror=steal()>";' },
+    { type: 'deletion', old: 2, new: null, text: '/* old comment' },
+    { type: 'addition', old: null, new: 2, text: 'return 42;' },
+    { type: 'context', old: 3, new: 3, text: 'end */ let y', noNewline: true },
+  ];
+  const p = page(async url => {
+    if (url.includes('/change?')) return { ok: true, json: async () => ({ status: 'ready', id: question.id, header, totals, files, listed: files.length }) };
+    const path = new URL(url, 'http://local').searchParams.get('path');
+    return { ok: true, json: async () => ({ path, status: 'modified', binary: false, additions: 2, deletions: 1, context: '3', truncated: null, note: null, hunks: [{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, rows }] }) };
+  });
+  p.update(withChange); await flush();
+  fileButtons(p)[0].onclick(); await flush();
+  const cells = () => p.nodes['diff-body'].children[0].children[0].children.slice(1).map(row => row.children[4]);
+  const parts = cell => cell.children.map(part => typeof part === 'string' ? ['', part] : [part.className, part.textContent]);
+  const [first, deleted, added, last] = cells();
+  assert.deepEqual(parts(first).filter(([type]) => type), [['tk-kw', 'const'], ['tk-str', '"</script><img src=x onerror=steal()>"']], 'hostile text stays inside a text-only span');
+  assert.deepEqual(parts(deleted), [['tk-com', '/* old comment']]);
+  assert.deepEqual(parts(added).filter(([type]) => type), [['tk-kw', 'return'], ['tk-num', '42']], 'an addition does not inherit the deleted line’s open comment');
+  assert.deepEqual(parts(last), [['', 'end */ '], ['tk-kw', 'let'], ['', ' y'], ['', '  ⏎ no newline at end of file']], 'context lines read as the new side');
+  assert.equal(p.nodes.colors.hidden, false);
+  p.nodes.colors.onclick();
+  assert.equal(p.nodes.colors.getAttribute('aria-pressed'), 'false');
+  assert.equal(cells()[0].textContent, rows[0].text);
+  assert.deepEqual(cells()[0].children, []);
+  p.nodes.colors.onclick();
+  assert.ok(cells()[0].children.length > 1);
+  fileButtons(p)[1].onclick(); await flush();
+  assert.equal(p.nodes.colors.hidden, true, 'no toggle for a file type without colors');
+  assert.equal(cells()[0].textContent, rows[0].text);
+});
+
 test('unavailable change data or evidence keeps the question answerable with an honest fallback', async () => {
   const p = page();
   p.update({ ...question, change: { status: 'unavailable', reason: 'The checkpoint’s Git objects are unavailable.' }, evidence: { questionId: 'q1', refs: [] } });
