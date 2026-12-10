@@ -53,7 +53,7 @@ table.diff{border-collapse:collapse;font:12.5px/1.55 var(--mono);min-width:100%;
 .diff tr.addition{background:var(--add)}.diff tr.addition .sign{color:var(--add-ink)}.diff tr.deletion{background:var(--del)}.diff tr.deletion .sign{color:var(--del-ink)}
 .diff tr.evidence .mark{background:var(--mark);box-shadow:inset 3px 0 0 var(--amber)}.diff tr.evidence .num{color:var(--ink)}
 .diff tr.hunk td{background:#f1ece5;color:var(--muted);padding:3px 12px;white-space:pre-wrap;overflow-wrap:anywhere}.diff tr.gap td{background:#f7f3ee;color:var(--muted);padding:2px 12px;font-family:inherit}
-.diff .tk-kw{color:#7a3b9e}.diff .tk-str{color:#1d6b4f}.diff .tk-com{color:#6b6259;font-style:italic}.diff .tk-num,.diff .tk-lit{color:#1b5e9a}.diffactions button[aria-pressed=true]{background:#efe5d8}
+.diff .tk-kw{color:#c01f2c}.diff .tk-str{color:#0a3069}.diff .tk-esc,.diff .tk-re,.diff .tk-tag{color:#116329}.diff .tk-com{color:#59636e;font-style:italic}.diff .tk-num,.diff .tk-lit,.diff .tk-prop,.diff .tk-attr{color:#0550ae}.diff .tk-fn,.diff .tk-meta{color:#7442c8}.diff .tk-type,.diff .tk-var{color:#953800}.diff .tk-head{color:#0550ae;font-weight:600}.diff .tk-strong{font-weight:600}.diff .tk-em{font-style:italic}.diffactions button[aria-pressed=true]{background:#efe5d8}
 .diff tr:focus{outline:2px solid var(--focus);outline-offset:-2px}.legend{font-size:12px;color:var(--muted);margin:0;padding:6px 16px;border-bottom:1px solid var(--line)}
 main{width:100%;padding:0 20px;display:flex;flex-direction:column;min-height:0}
 .evidence{flex-shrink:0;border-top:1px solid var(--line);padding:10px 0 4px;max-height:34%;overflow-y:auto}.evidence ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:4px}
@@ -551,14 +551,14 @@ async function openFile(path,{show=false,range,quiet=false}={}){
 function rowsOf(d){return (d?.hunks||[]).flatMap(h=>h.rows);}
 // Syntax colors. The tokenizer (src/syntax.js) returns [type,text] pairs, never markup: each
 // token enters the cell as a text node or a span built with textContent. Old and new sides keep
-// their own open-comment/string state, reset at each hunk because the lines between are unknown.
+// their own open-comment/string state; each hunk starts from a guess, since the lines before it are unknown.
 const SYNTAX=(${syntaxHighlighter.toString()})();let colors=true;
 function painter(path){
  const lang=colors?SYNTAX.languageOf(path):null;let hunk,old='',now='';
  return (row,from)=>{
   const td=el('td','code'),suffix=row.noNewline?'  ⏎ no newline at end of file':'';
   if(!lang){td.textContent=row.text+suffix;return td;}
-  if(hunk!==from){hunk=from;old='';now='';}
+  if(hunk!==from){hunk=from;old=now=SYNTAX.guessState(row.text,lang);}
   const before=row.type==='deletion'?old:now,result=SYNTAX.highlightLine(row.text,lang,before);
   if(row.type==='deletion')old=result.state;
   else{if(row.type==='context')old=old===before?result.state:SYNTAX.highlightLine(row.text,lang,old).state;now=result.state;}

@@ -289,13 +289,13 @@ test('evidence links open the cited hunk with non-color markers and label unchan
   const marked = rows.filter(row => row.className.includes('evidence'));
   assert.deepEqual(marked.map(row => row.children[0].textContent), ['▸', '▸']);
   assert.deepEqual(marked.map(row => row.children[3].textContent), ['+', '+']);
-  assert.equal(rows[2].children[4].textContent, '<script>keep()</script>');
+  assert.equal(rows[2].children[4].children.map(part => typeof part === 'string' ? part : part.textContent).join(''), '<script>keep()</script>');
   assert.match(marked[0].getAttribute('aria-label'), /Added line 5, read by the reviewer/);
   assert.equal(p.nodes['diff-legend'].hidden, false);
 });
 
 test('diff code is colored with text-only spans, per side, and the colors can be switched off', async () => {
-  const files = [{ path: 'src/a.js', status: 'modified', binary: false, additions: 2, deletions: 1 }, { path: 'notes.md', status: 'modified', binary: false, additions: 1, deletions: 0 }];
+  const files = [{ path: 'src/a.js', status: 'modified', binary: false, additions: 2, deletions: 1 }, { path: 'notes.txt', status: 'modified', binary: false, additions: 1, deletions: 0 }];
   const rows = [
     { type: 'context', old: 1, new: 1, text: 'const x = "</script><img src=x onerror=steal()>";' },
     { type: 'deletion', old: 2, new: null, text: '/* old comment' },
