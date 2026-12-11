@@ -132,6 +132,15 @@ test('block comments, multi-line strings and templates carry their state to the 
   assert.equal(r.state, 'str:"""');
   assert.deepEqual(colors('still doc """ + 2', 'py', r.state), [['str', 'still doc """'], ['num', '2']]);
   assert.equal(highlightLine('x = "unterminated', 'js').state, '', 'a plain quote never spans lines');
+  r = highlightLine('printf \'%s\\n\' "first', 'sh');
+  assert.equal(r.state, 'str:"', 'a shell quote does');
+  r = highlightLine('# still $HOME \\"quoted', 'sh', r.state);
+  assert.deepEqual(typed(r.tokens), [['str', '# still '], ['var', '$HOME'], ['str', ' '], ['esc', '\\"'], ['str', 'quoted']]);
+  r = highlightLine('last" # done', 'sh', r.state);
+  assert.deepEqual(typed(r.tokens), [['str', 'last"'], ['com', '# done']]);
+  assert.equal(r.state, '');
+  r = highlightLine("echo 'a\\", 'sh');
+  assert.deepEqual(typed(highlightLine("$b' # c", 'sh', r.state).tokens), [['str', "$b'"], ['com', '# c']], 'single quotes stay raw on the next line');
   assert.equal(guessState(' * @param id the review', 'js'), 'block');
   assert.equal(guessState(' */', 'js'), 'block');
   assert.equal(guessState('* {', 'css'), '', 'a universal selector is not a comment');
@@ -179,6 +188,15 @@ test('pathological input stays linear and long lines stay plain', () => {
   assert.equal(highlightLine(long, 'js', 'block').state, 'block', 'a long line inside a comment leaves it open');
   assert.equal(highlightLine(long + '*/', 'js', 'block').state, '', 'a long line can close a comment');
   assert.equal(highlightLine(long + '/*', 'js').state, 'block', 'or open one');
+  assert.equal(highlightLine(long + '<!--', 'md').state, 'html-com');
+  assert.equal(highlightLine(long + '-->', 'md', 'html-com').state, '');
+  assert.equal(highlightLine(long, 'md', 'fence:`3:js|block').state, 'fence:`3:js|block', 'a long line inside a fence keeps its inner state');
+  // Distinct, shrinking backtick runs before a long tail: a per-run search would rescan the tail each time.
+  let runs = 'x '; for (let k = 500; k > 0; k--) runs += '`'.repeat(k) + ' a ';
+  const hostile = runs + 'b'.repeat(500000);
+  const began = performance.now();
+  assert.equal(highlightLine(hostile, 'md').state, '');
+  assert.ok(performance.now() - began < 100, 'a long Markdown line is scanned for state in linear time');
   const near = text => text.repeat(Math.floor((MAX_LINE - 1) / text.length));
   const lines = ['"\\', '/*', '`${', '${', '1.', '\\', "'''", '/[', '(/', '<a', '[', '[](', '*a', '**', '`', '<!--', '$(', '${#', '#[', '@a', 'x:', '- ', '&a'].map(near);
   for (const line of lines) assert.ok(line.length < MAX_LINE);
