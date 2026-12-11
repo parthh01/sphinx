@@ -4,6 +4,7 @@ import { readdir, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getPaths, readJson, writeJson } from './config.js';
+import { pushDestination } from './git.js';
 
 // After Git continues, a detached worker marks the pushed commit on GitHub with
 // a `sphinx/understanding` commit status and, if the user opts in, keeps one
@@ -155,27 +156,20 @@ const gitOutput = (cwd, args) => new Promise(resolve => execFile('git', args, { 
 
 const sameRepository = (a, b) => !!a && !!b && [a.host, a.owner, a.repo].join('/').toLowerCase() === [b.host, b.owner, b.repo].join('/').toLowerCase();
 
-// Where a local branch is pushed: the remote Git pushes it to (branch.<name>.pushRemote,
-// remote.pushDefault, the remote it tracks, then origin or the only remote), that remote's
-// URL, and the branch's name there. The name is the one a push refspec maps it to, else,
-// under push.default=upstream or simple, the tracked branch's when it is on that remote
-// (Git lets the two names differ) and is not the checked branch, else its own, which is
-// what push.default=current sends and what a push to another remote than the tracked one
-// sends (a triangular workflow, where the branch tracks the branch it merges into). The
-// push mode decides, not %(push), which is empty when no fetch refspec covers the branch.
-// Also returns the tracked branch, as { remote, ref }.
+// Where a local branch is pushed, as git push resolves it (git.pushDestination): that
+// remote's push URL, and the branch's name there. A branch pushed under another name than
+// the one Git would pick is named by the branch it tracks on that remote, unless that is
+// the checked branch itself (in a triangular workflow, the branch tracks the branch it
+// merges into). Also returns the tracked branch, as { remote, ref }.
 async function pushedBranch(snapshot, ref) {
   const run = args => gitOutput(snapshot.repoRoot, args);
-  const [explicit, push, pushRef, upstream, upstreamRef] = (await run(['for-each-ref', '--format=%(push:remotename)%00%(push)%00%(push:remoteref)%00%(upstream:remotename)%00%(upstream:remoteref)', ref])).split('\0');
+  const [upstream, upstreamRef] = (await run(['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', ref])).split('\0');
   const tracked = { remote: upstream || null, ref: upstreamRef?.startsWith('refs/heads/') ? upstreamRef : null };
-  // %(push:remotename) is empty when Git falls back to its default remote, though %(push) is set.
-  const remotes = explicit || !push ? [] : (await run(['remote'])).split('\n').filter(Boolean);
-  const remote = explicit || (remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : '');
-  if (!remote) return { ref, url: null, tracked };
-  const mode = await run(['config', '--get', 'push.default']) || 'simple';
-  const toTracked = ['simple', 'upstream', 'tracking'].includes(mode) && upstream === remote && tracked.ref && tracked.ref !== snapshot.target?.ref;
-  const name = pushRef?.startsWith('refs/heads/') ? pushRef : toTracked ? tracked.ref : ref;
-  return { ref: name, url: await run(['remote', 'get-url', '--push', remote]) || null, tracked };
+  const destination = await pushDestination(snapshot.repoRoot, ref).catch(() => null);
+  if (!destination) return { ref, url: null, tracked };
+  const base = snapshot.target?.ref;
+  const name = [destination.ref, destination.tracked].find(candidate => candidate && candidate !== ref && candidate !== base) || ref;
+  return { ref: name, url: await run(['remote', 'get-url', '--push', destination.remote]) || null, tracked };
 }
 
 /**
