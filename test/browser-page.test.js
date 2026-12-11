@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { browserPage } from '../src/browser-page.js';
 
-function page(fetchImpl = () => assert.fail('No request expected'), { narrow = false } = {}) {
+// patch rewrites the page script, to stand in for a browser where part of it fails.
+function page(fetchImpl = () => assert.fail('No request expected'), { narrow = false, patch = script => script } = {}) {
   const element = tag => ({ tag, textContent: '', hidden: false, value: '', disabled: false, children: [], style: {}, className: '', title: '', dataset: {}, attributes: {},
     scrollHeight: 0, scrollTop: 0, clientHeight: 0, placeholder: '', querySelectorAll() { return []; },
     setAttribute(name, value) { this.attributes[name] = String(value); }, getAttribute(name) { return this.attributes[name] ?? null; },
@@ -18,7 +19,7 @@ function page(fetchImpl = () => assert.fail('No request expected'), { narrow = f
     EventSource: class { constructor() { events = this; this.closed = false; } close() { this.closed = true; } }, matchMedia: () => ({ matches: narrow }),
   });
   const script = browserPage({ token: 'fixture-token', nonce: 'fixture-nonce' }).match(/<script[^>]*>([\s\S]*?)<\/script>/u)[1];
-  vm.runInContext(script, context);
+  vm.runInContext(patch(script), context);
   const update = state => events.onmessage({ data: JSON.stringify(state) });
   return { nodes, buttons, context, update, get events() { return events; } };
 }
@@ -289,9 +290,86 @@ test('evidence links open the cited hunk with non-color markers and label unchan
   const marked = rows.filter(row => row.className.includes('evidence'));
   assert.deepEqual(marked.map(row => row.children[0].textContent), ['▸', '▸']);
   assert.deepEqual(marked.map(row => row.children[3].textContent), ['+', '+']);
-  assert.equal(rows[2].children[4].textContent, '<script>keep()</script>');
+  assert.equal(rows[2].children[4].children.map(part => typeof part === 'string' ? part : part.textContent).join(''), '<script>keep()</script>');
   assert.match(marked[0].getAttribute('aria-label'), /Added line 5, read by the reviewer/);
   assert.equal(p.nodes['diff-legend'].hidden, false);
+});
+
+test('diff code is colored with text-only spans, per side, with no switch to turn it off', async () => {
+  const files = [{ path: 'src/a.js', status: 'modified', binary: false, additions: 2, deletions: 1 }, { path: 'notes.txt', status: 'modified', binary: false, additions: 1, deletions: 0 }];
+  const rows = [
+    { type: 'context', old: 1, new: 1, text: 'const x = "</script><img src=x onerror=steal()>";' },
+    { type: 'deletion', old: 2, new: null, text: '/* old comment' },
+    { type: 'addition', old: null, new: 2, text: 'return 42;' },
+    { type: 'context', old: 3, new: 3, text: 'end */ let y', noNewline: true },
+  ];
+  const p = page(async url => {
+    if (url.includes('/change?')) return { ok: true, json: async () => ({ status: 'ready', id: question.id, header, totals, files, listed: files.length }) };
+    const path = new URL(url, 'http://local').searchParams.get('path');
+    return { ok: true, json: async () => ({ path, status: 'modified', binary: false, additions: 2, deletions: 1, context: '3', truncated: null, note: null, hunks: [{ oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, rows }] }) };
+  });
+  p.update(withChange); await flush();
+  fileButtons(p)[0].onclick(); await flush();
+  const cells = () => p.nodes['diff-body'].children[0].children[0].children.slice(1).map(row => row.children[4]);
+  const parts = cell => cell.children.map(part => typeof part === 'string' ? ['', part] : [part.className, part.textContent]);
+  const [first, deleted, added, last] = cells();
+  assert.deepEqual(parts(first).filter(([type]) => type), [['tk-kw', 'const'], ['tk-str', '"</script><img src=x onerror=steal()>"']], 'hostile text stays inside a text-only span');
+  assert.deepEqual(parts(deleted), [['tk-com', '/* old comment']]);
+  assert.deepEqual(parts(added).filter(([type]) => type), [['tk-kw', 'return'], ['tk-num', '42']], 'an addition does not inherit the deleted line’s open comment');
+  assert.deepEqual(parts(last), [['', 'end */ '], ['tk-kw', 'let'], ['', ' y'], ['', '  ⏎ no newline at end of file']], 'context lines read as the new side');
+  assert.doesNotMatch(browserPage({ token: 't', nonce: 'n' }), /Syntax colors<\/button>|id="colors"/, 'colors are always on');
+  fileButtons(p)[1].onclick(); await flush();
+  assert.equal(cells()[0].textContent, rows[0].text, 'a file type without colors is drawn plain');
+  assert.deepEqual(cells()[0].children, []);
+});
+
+test('when coloring fails, the diff is drawn plain instead', async () => {
+  const files = [{ path: 'src/a.js', status: 'modified', binary: false, additions: 2, deletions: 0 }];
+  const rows = [
+    { type: 'addition', old: null, new: 1, text: 'const a = 1;' },
+    { type: 'addition', old: null, new: 2, text: 'const boom = 2;' },
+    { type: 'addition', old: null, new: 3, text: 'const c = 3;' },
+  ];
+  const fetchImpl = async url => url.includes('/change?')
+    ? { ok: true, json: async () => ({ status: 'ready', id: question.id, header, totals, files, listed: files.length }) }
+    : { ok: true, json: async () => ({ path: 'src/a.js', status: 'modified', binary: false, additions: 3, deletions: 0, context: '3', truncated: null, note: null, hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 3, rows }] }) };
+  const drawn = async patch => {
+    const p = page(fetchImpl, { patch });
+    p.update(withChange); await flush();
+    fileButtons(p)[0].onclick(); await flush();
+    return p.nodes['diff-body'].children[0].children[0].children.slice(1).map(row => row.children[4]);
+  };
+  const plain = cells => cells.map(cell => [cell.textContent, cell.children.length]);
+  const swap = (script, from, to) => { assert.ok(script.includes(from), from); return script.replace(from, to); };
+  // The tokenizer cannot load: every line is plain.
+  assert.deepEqual(plain(await drawn(script => swap(script, 'const SYNTAX=(()=>{try{return', 'const SYNTAX=(()=>{try{throw 0;return'))), rows.map(row => [row.text, 0]));
+  // It throws on one line: lines before it keep their colors, that line and the rest of the file are plain.
+  const throws = await drawn(script => swap(script, 'const result=SYNTAX.highlightLine(text,lang,state);', "if(text.includes('boom'))throw new Error('x');const result=SYNTAX.highlightLine(text,lang,state);"));
+  assert.ok(throws[0].children.length > 1);
+  assert.deepEqual(plain(throws.slice(1)), rows.slice(1).map(row => [row.text, 0]));
+  // Tokens that do not spell the line exactly are never shown.
+  const garbled = await drawn(script => swap(script, 'const result=SYNTAX.highlightLine(text,lang,state);', "const result=SYNTAX.highlightLine(text,lang,state);if(text.includes('boom'))result.tokens.push(['kw','x']);"));
+  assert.ok(garbled[0].children.length > 1);
+  assert.deepEqual(plain(garbled.slice(1)), rows.slice(1).map(row => [row.text, 0]));
+});
+
+test('a diff side that starts at line 1 has nothing open; a later hunk guesses', async () => {
+  const files = [{ path: 'src/a.css', status: 'added', binary: false, additions: 2, deletions: 0 }];
+  const hunks = [
+    { oldStart: 0, oldLines: 0, newStart: 1, newLines: 2, rows: [{ type: 'addition', old: null, new: 1, text: '* button { color: red; }' }, { type: 'addition', old: null, new: 2, text: 'a { color: blue; }' }] },
+    { oldStart: 40, oldLines: 0, newStart: 40, newLines: 1, rows: [{ type: 'addition', old: null, new: 40, text: '* a note */ b { color: red; }' }] },
+  ];
+  const p = page(async url => {
+    if (url.includes('/change?')) return { ok: true, json: async () => ({ status: 'ready', id: question.id, header, totals, files, listed: files.length }) };
+    return { ok: true, json: async () => ({ path: 'src/a.css', status: 'added', binary: false, additions: 3, deletions: 0, context: '3', truncated: null, note: null, hunks }) };
+  });
+  p.update(withChange); await flush();
+  fileButtons(p)[0].onclick(); await flush();
+  const cells = p.nodes['diff-body'].children[0].children[0].children.filter(row => row.className !== 'hunk' && row.className !== 'gap').map(row => row.children[4]);
+  const types = cell => cell.children.filter(part => typeof part !== 'string').map(part => part.className);
+  assert.ok(!types(cells[0]).includes('tk-com'), 'a file that starts with a universal selector is not a comment');
+  assert.ok(types(cells[1]).includes('tk-prop'));
+  assert.equal(types(cells[2])[0], 'tk-com', 'a hunk with unknown lines before it still guesses');
 });
 
 test('unavailable change data or evidence keeps the question answerable with an honest fallback', async () => {
