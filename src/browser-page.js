@@ -121,7 +121,7 @@ footer{flex-shrink:0;display:flex;flex-wrap:wrap;gap:2px 8px;padding:0 0 14px;co
 <ul id="file-list" class="filelist" aria-label="Files"></ul><p id="files-note" class="pane-note"></p></aside>
 <section id="diff-pane" class="pane" aria-label="Diff">
 <div class="diffhead"><div><h2 id="diff-title">No file selected</h2><p id="diff-meta">Browse the change by opening a file above. Show hint marks the code behind the question.</p></div>
-<div class="diffactions"><button id="context-more" type="button" hidden>More context</button><button id="context-all" type="button" hidden>Full file</button><button id="colors" type="button" aria-pressed="true" hidden>Syntax colors</button><button id="back-question" type="button">Back to question</button></div></div>
+<div class="diffactions"><button id="context-more" type="button" hidden>More context</button><button id="context-all" type="button" hidden>Full file</button><button id="back-question" type="button">Back to question</button></div></div>
 <p id="diff-legend" class="legend" hidden>+ added · − removed · ▸ lines the reviewer read for the current question</p>
 <p id="diff-note" class="pane-note" role="status" hidden></p><div id="diff-body" class="diffbody"></div></section>
 <main id="question-pane" class="pane" aria-label="Question">
@@ -549,20 +549,25 @@ async function openFile(path,{show=false,range,quiet=false}={}){
  }catch{if(seq===diffSeq){$('diff-meta').textContent='';$('diff-note').textContent='The diff could not be loaded. Your answer is unaffected.';$('diff-note').hidden=false;}}
 }
 function rowsOf(d){return (d?.hunks||[]).flatMap(h=>h.rows);}
-// Syntax colors. The tokenizer (src/syntax.js) returns [type,text] pairs, never markup: each
-// token enters the cell as a text node or a span built with textContent. Old and new sides keep
-// their own open-comment/string state. A side that starts at line 1 starts empty; otherwise a hunk
-// starts from a guess, since the lines before it are unknown.
-const SYNTAX=(${syntaxHighlighter.toString()})();let colors=true;
+// Syntax colors, always on for a file whose language is known. The tokenizer (src/syntax.js) returns
+// [type,text] pairs, never markup: each token enters the cell as a text node or a span built with
+// textContent. Old and new sides keep their own open-comment/string state. A side that starts at
+// line 1 starts empty; otherwise a hunk starts from a guess, since the lines before it are unknown.
+// Coloring never costs a line: if the tokenizer cannot load, throws, or returns tokens that do not
+// spell the line exactly, the line is drawn plain, and so is the rest of that file, whose carried
+// state can no longer be trusted.
+const SYNTAX=(()=>{try{return (${syntaxHighlighter.toString()})();}catch{return null;}})();
+function colorLine(text,lang,state){try{const result=SYNTAX.highlightLine(text,lang,state);return result.tokens.map(([,part])=>part).join('')===text?result:null;}catch{return null;}}
 function painter(path){
- const lang=colors?SYNTAX.languageOf(path):null;let hunk,old='',now='';
+ let lang=null,hunk,old='',now='';try{lang=SYNTAX?.languageOf(path)||null;}catch{}
  return (row,from)=>{
-  const td=el('td','code'),suffix=row.noNewline?'  ⏎ no newline at end of file':'';
-  if(!lang){td.textContent=row.text+suffix;return td;}
-  if(hunk!==from){hunk=from;const guess=SYNTAX.guessState(row.text,lang);old=from.oldStart>1?guess:'';now=from.newStart>1?guess:'';}
-  const before=row.type==='deletion'?old:now,result=SYNTAX.highlightLine(row.text,lang,before);
+  const td=el('td','code'),suffix=row.noNewline?'  ⏎ no newline at end of file':'',plain=()=>{lang=null;td.textContent=row.text+suffix;return td;};
+  if(!lang)return plain();
+  if(hunk!==from){hunk=from;let guess;try{guess=SYNTAX.guessState(row.text,lang);}catch{return plain();}old=from.oldStart>1?guess:'';now=from.newStart>1?guess:'';}
+  const before=row.type==='deletion'?old:now,result=colorLine(row.text,lang,before);
+  if(!result)return plain();
   if(row.type==='deletion')old=result.state;
-  else{if(row.type==='context')old=old===before?result.state:SYNTAX.highlightLine(row.text,lang,old).state;now=result.state;}
+  else{if(row.type==='context'){const side=old===before?result:colorLine(row.text,lang,old);if(!side)return plain();old=side.state;}now=result.state;}
   const tokens=result.tokens;
   if(!tokens.some(([type])=>type)){td.textContent=row.text+suffix;return td;}
   for(const [type,part] of tokens)td.append(type?el('span','tk-'+type,part):part);
@@ -584,7 +589,7 @@ function drawDiff(focus,quiet=false){
  $('context-more').hidden=$('context-all').hidden=!d.hunks.length||level==='all';
  $('diff-legend').hidden=!d.hunks.length;
  const table=el('table','diff'),body=el('tbody');table.append(body);table.setAttribute('aria-label','Diff of '+d.path);
- let previous,first;const paint=painter(d.path);$('colors').hidden=!d.hunks.length||!SYNTAX.languageOf(d.path);
+ let previous,first;const paint=painter(d.path);
  for(const hunk of d.hunks){
   const hiddenLines=previous?hunk.newStart-(previous.newStart+previous.newLines):Math.max(hunk.newStart,hunk.oldStart)-1;
   if(hiddenLines>0&&level!=='all'){const tr=el('tr','gap'),td=el('td',null,'⋯ '+plural(hiddenLines,'unchanged line')+' not shown');td.colSpan=5;tr.append(td);body.append(tr);}
@@ -607,7 +612,6 @@ function drawDiff(focus,quiet=false){
 }
 $('context-more').onclick=()=>{if(!diff)return;const now=contextFor.get(diff.path)||'3';contextFor.set(diff.path,now==='3'?'25':'all');openFile(diff.path);};
 $('context-all').onclick=()=>{if(!diff)return;contextFor.set(diff.path,'all');openFile(diff.path);};
-$('colors').onclick=()=>{colors=!colors;$('colors').setAttribute('aria-pressed',String(colors));if(diff)drawDiff(undefined,true);announce(colors?'Syntax colors on.':'Syntax colors off.');};
 function rangeText(r){return (r.side==='old'?'old ':'')+'line'+(r.end>r.start?'s '+r.start+'–'+r.end:' '+r.start);}
 function evidenceList(){
  const active=current&&['question','working'].includes(current.phase)&&current.question&&hinted;

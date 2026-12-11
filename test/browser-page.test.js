@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { browserPage } from '../src/browser-page.js';
 
-function page(fetchImpl = () => assert.fail('No request expected'), { narrow = false } = {}) {
+// patch rewrites the page script, to stand in for a browser where part of it fails.
+function page(fetchImpl = () => assert.fail('No request expected'), { narrow = false, patch = script => script } = {}) {
   const element = tag => ({ tag, textContent: '', hidden: false, value: '', disabled: false, children: [], style: {}, className: '', title: '', dataset: {}, attributes: {},
     scrollHeight: 0, scrollTop: 0, clientHeight: 0, placeholder: '', querySelectorAll() { return []; },
     setAttribute(name, value) { this.attributes[name] = String(value); }, getAttribute(name) { return this.attributes[name] ?? null; },
@@ -18,7 +19,7 @@ function page(fetchImpl = () => assert.fail('No request expected'), { narrow = f
     EventSource: class { constructor() { events = this; this.closed = false; } close() { this.closed = true; } }, matchMedia: () => ({ matches: narrow }),
   });
   const script = browserPage({ token: 'fixture-token', nonce: 'fixture-nonce' }).match(/<script[^>]*>([\s\S]*?)<\/script>/u)[1];
-  vm.runInContext(script, context);
+  vm.runInContext(patch(script), context);
   const update = state => events.onmessage({ data: JSON.stringify(state) });
   return { nodes, buttons, context, update, get events() { return events; } };
 }
@@ -294,7 +295,7 @@ test('evidence links open the cited hunk with non-color markers and label unchan
   assert.equal(p.nodes['diff-legend'].hidden, false);
 });
 
-test('diff code is colored with text-only spans, per side, and the colors can be switched off', async () => {
+test('diff code is colored with text-only spans, per side, with no switch to turn it off', async () => {
   const files = [{ path: 'src/a.js', status: 'modified', binary: false, additions: 2, deletions: 1 }, { path: 'notes.txt', status: 'modified', binary: false, additions: 1, deletions: 0 }];
   const rows = [
     { type: 'context', old: 1, new: 1, text: 'const x = "</script><img src=x onerror=steal()>";' },
@@ -316,16 +317,40 @@ test('diff code is colored with text-only spans, per side, and the colors can be
   assert.deepEqual(parts(deleted), [['tk-com', '/* old comment']]);
   assert.deepEqual(parts(added).filter(([type]) => type), [['tk-kw', 'return'], ['tk-num', '42']], 'an addition does not inherit the deleted line’s open comment');
   assert.deepEqual(parts(last), [['', 'end */ '], ['tk-kw', 'let'], ['', ' y'], ['', '  ⏎ no newline at end of file']], 'context lines read as the new side');
-  assert.equal(p.nodes.colors.hidden, false);
-  p.nodes.colors.onclick();
-  assert.equal(p.nodes.colors.getAttribute('aria-pressed'), 'false');
-  assert.equal(cells()[0].textContent, rows[0].text);
-  assert.deepEqual(cells()[0].children, []);
-  p.nodes.colors.onclick();
-  assert.ok(cells()[0].children.length > 1);
+  assert.doesNotMatch(browserPage({ token: 't', nonce: 'n' }), /Syntax colors<\/button>|id="colors"/, 'colors are always on');
   fileButtons(p)[1].onclick(); await flush();
-  assert.equal(p.nodes.colors.hidden, true, 'no toggle for a file type without colors');
-  assert.equal(cells()[0].textContent, rows[0].text);
+  assert.equal(cells()[0].textContent, rows[0].text, 'a file type without colors is drawn plain');
+  assert.deepEqual(cells()[0].children, []);
+});
+
+test('when coloring fails, the diff is drawn plain instead', async () => {
+  const files = [{ path: 'src/a.js', status: 'modified', binary: false, additions: 2, deletions: 0 }];
+  const rows = [
+    { type: 'addition', old: null, new: 1, text: 'const a = 1;' },
+    { type: 'addition', old: null, new: 2, text: 'const boom = 2;' },
+    { type: 'addition', old: null, new: 3, text: 'const c = 3;' },
+  ];
+  const fetchImpl = async url => url.includes('/change?')
+    ? { ok: true, json: async () => ({ status: 'ready', id: question.id, header, totals, files, listed: files.length }) }
+    : { ok: true, json: async () => ({ path: 'src/a.js', status: 'modified', binary: false, additions: 3, deletions: 0, context: '3', truncated: null, note: null, hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 3, rows }] }) };
+  const drawn = async patch => {
+    const p = page(fetchImpl, { patch });
+    p.update(withChange); await flush();
+    fileButtons(p)[0].onclick(); await flush();
+    return p.nodes['diff-body'].children[0].children[0].children.slice(1).map(row => row.children[4]);
+  };
+  const plain = cells => cells.map(cell => [cell.textContent, cell.children.length]);
+  const swap = (script, from, to) => { assert.ok(script.includes(from), from); return script.replace(from, to); };
+  // The tokenizer cannot load: every line is plain.
+  assert.deepEqual(plain(await drawn(script => swap(script, 'const SYNTAX=(()=>{try{return', 'const SYNTAX=(()=>{try{throw 0;return'))), rows.map(row => [row.text, 0]));
+  // It throws on one line: lines before it keep their colors, that line and the rest of the file are plain.
+  const throws = await drawn(script => swap(script, 'const result=SYNTAX.highlightLine(text,lang,state);', "if(text.includes('boom'))throw new Error('x');const result=SYNTAX.highlightLine(text,lang,state);"));
+  assert.ok(throws[0].children.length > 1);
+  assert.deepEqual(plain(throws.slice(1)), rows.slice(1).map(row => [row.text, 0]));
+  // Tokens that do not spell the line exactly are never shown.
+  const garbled = await drawn(script => swap(script, 'const result=SYNTAX.highlightLine(text,lang,state);', "const result=SYNTAX.highlightLine(text,lang,state);if(text.includes('boom'))result.tokens.push(['kw','x']);"));
+  assert.ok(garbled[0].children.length > 1);
+  assert.deepEqual(plain(garbled.slice(1)), rows.slice(1).map(row => [row.text, 0]));
 });
 
 test('a diff side that starts at line 1 has nothing open; a later hunk guesses', async () => {
