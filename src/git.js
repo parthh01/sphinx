@@ -280,20 +280,36 @@ async function pushSource(root, localRef) {
   return localRef === 'HEAD' ? (await git(root, ['symbolic-ref', '--quiet', 'HEAD'], { allowFailure: true }))?.trim() || localRef : localRef;
 }
 
+// A branch other work lands on is not rewritten like a pull request branch. Resetting main
+// onto a pushed feature branch (git reset --hard origin/feature, then a force push) looks
+// like a rebase onto pushed work, but drops main's own, which a rebase never does. So a
+// rewrite of main, master, the branch the remote's HEAD names, or any branch the policy
+// names (by a pattern other than the catch-all *), is checked against the tip it replaces.
+// main and master count even when the remote's HEAD names another branch: a clone's
+// origin/HEAD goes stale when the server renames its default branch, and Git never fixes
+// it. Branches only the catch-all matches, the pull request branches, keep the rebase
+// treatment above.
+async function sharedBranch(root, remote, config, name) {
+  if (['main', 'master'].includes(name) || config.branches.some(pattern => !/^\*+$/.test(pattern) && matches(pattern, name))) return true;
+  if (!/^[\w.-]+$/.test(remote || '')) return false;
+  return (await git(root, ['symbolic-ref', '--quiet', `refs/remotes/${remote}/HEAD`], { allowFailure: true }))?.trim() === `refs/remotes/${remote}/${name}`;
+}
+
 // A branch rebased onto work that reached the remote since it was last pushed (git
 // pull --rebase, git rebase origin/main) is checked like its first push: from where
 // it now leaves the branches already on the remote, the range its pull request
 // shows. Its replaced tip still sits on the old base, so diffing from it would count
 // every commit the rebase brought in as part of this change. Only the branch's own
 // history counts: a push to another branch (feature:main) overwrites that branch,
-// and a rewind, an amend, or a rebase that brings nothing in is still checked
-// against the tip it replaces.
+// and a rewind, an amend, a rebase that brings nothing in, or any rewrite of a shared
+// branch (sharedBranch) is still checked against the tip it replaces.
 async function rebasedOntoPushedWork(root, remote, config, sourceRef, ref, old, head) {
   if (!await pushesOwnBranch(root, remote, sourceRef, ref, old, head)) return false;
   await ensureCommit(root, old, remote, true);
   for (const [ancestor, descendant] of [[old, head], [head, old]]) {
     if (await git(root, ['merge-base', '--is-ancestor', ancestor, descendant], { allowFailure: true }) !== null) return false;
   }
+  if (await sharedBranch(root, remote, config, ref.slice('refs/heads/'.length))) return false;
   const own = `refs/remotes/${remote}/${ref.slice('refs/heads/'.length)}`;
   const others = (await checkedRemoteBranches(root, remote, config)).filter(branch => branch !== own);
   if (!others.length) return false;
