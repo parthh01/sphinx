@@ -542,6 +542,66 @@ test('a rebase that leaves nothing of the branch\'s own is not a change', async 
   assert.deepEqual(await pushSnapshots({ cwd, remote: 'origin', remoteUrl, config, input: `refs/heads/feature ${head} refs/heads/feature ${pushed}\n` }), []);
 });
 
+test('a rewrite of a shared branch is checked against the tip it replaces, even when it looks like a rebase', async t => {
+  // main and feature share start; feature has two pushed commits; main has its own pushed commit.
+  const setup = async (branches = ['*']) => {
+    const cwd = await fixture(t);
+    const start = await commit(cwd, { 'base.js': 'export const base = 1;\n' }, 'Start');
+    await command(cwd, 'checkout', '-q', '-b', 'feature');
+    await commit(cwd, { 'f.js': 'export const f = 1;\n' }, 'Add f');
+    const feature = await commit(cwd, { 'g.js': 'export const g = 1;\n' }, 'Add g');
+    await command(cwd, 'update-ref', 'refs/remotes/origin/feature', feature);
+    await command(cwd, 'checkout', '-q', 'main');
+    const main = await commit(cwd, { 'theirs.js': 'export const theirs = 1;\n' }, 'Main\'s own work');
+    await command(cwd, 'update-ref', 'refs/remotes/origin/main', main);
+    return { cwd, start, feature, main, push: (input, policy = branches) => pushSnapshots({ cwd, remote: 'origin', remoteUrl, config: { ...config, branches: policy }, input }) };
+  };
+  {
+    // git reset --hard origin/feature on main, then a force push: main's own work is gone.
+    const { cwd, feature, main, push } = await setup();
+    await command(cwd, 'reset', '-q', '--hard', feature);
+    const [reset] = await push(`refs/heads/main ${feature} refs/heads/main ${main}\n`);
+    assert.equal(reset?.base, main);
+    assert.deepEqual(reset.files, ['f.js', 'g.js', 'theirs.js']);
+    // A backup of main's tip on another checked branch changes nothing.
+    await command(cwd, 'update-ref', 'refs/remotes/origin/backup', main);
+    const [backup] = await push(`refs/heads/main ${feature} refs/heads/main ${main}\n`);
+    assert.equal(backup?.base, main);
+  }
+  {
+    // A detached rebase of main onto the feature, pushed as HEAD:main, rewrites main too.
+    const { cwd, start, feature, main, push } = await setup();
+    await command(cwd, 'checkout', '-q', '--detach', main);
+    await command(cwd, 'rebase', '-q', '--onto', feature, start);
+    const head = await command(cwd, 'rev-parse', 'HEAD');
+    const [detached] = await push(`HEAD ${head} refs/heads/main ${main}\n`);
+    assert.equal(detached?.base, main);
+  }
+  {
+    // The branch origin/HEAD names is shared too, here trunk; main still is, since origin/HEAD can be stale.
+    const { cwd, feature, main, push } = await setup();
+    await command(cwd, 'update-ref', 'refs/remotes/origin/trunk', main);
+    await command(cwd, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+    await command(cwd, 'checkout', '-q', '-b', 'trunk');
+    await command(cwd, 'reset', '-q', '--hard', feature);
+    const [trunk] = await push(`refs/heads/trunk ${feature} refs/heads/trunk ${main}\n`);
+    assert.equal(trunk?.base, main);
+    const [stale] = await push(`refs/heads/main ${feature} refs/heads/main ${main}\n`);
+    assert.equal(stale?.base, main);
+  }
+  {
+    // A branch the policy names is shared; under the catch-all alone it is a pull request branch.
+    const { cwd, feature, main, push } = await setup();
+    await command(cwd, 'update-ref', 'refs/remotes/origin/release/1', main);
+    await command(cwd, 'checkout', '-q', '-b', 'release/1', main);
+    await command(cwd, 'reset', '-q', '--hard', feature);
+    const input = `refs/heads/release/1 ${feature} refs/heads/release/1 ${main}\n`;
+    const [named] = await push(input, ['main', 'release/*', 'feature']);
+    assert.equal(named?.base, main);
+    assert.deepEqual(await push(input, ['*']), [], 'release/1 only matches *');
+  }
+});
+
 test('a rewrite that brings nothing in, a rewind, or replacing another branch is checked against the tip it overwrites', async t => {
   const { cwd, start, pushed, main } = await rebaseFixture(t);
   // An amend: only what changed since the pushed commit.
