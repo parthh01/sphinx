@@ -64,7 +64,8 @@ main{width:100%;padding:0 20px;display:flex;flex-direction:column;min-height:0}
 #messages{list-style:none;margin:0;padding:0}.turn{margin:0 0 24px}.turn.human{margin-left:32px;padding:12px 16px;background:#f0ebe4;border-left:2px solid #c6b7a5}
 .speaker{font-size:13px;font-weight:600;margin-bottom:6px}.turn-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}.turn.question .turn-text{font-size:18px;line-height:1.6;font-weight:500}
 .turn-note{font-size:12px;color:var(--muted);margin-top:6px}.turn.notice{color:var(--muted)}.question-number{font-size:13px;color:var(--muted);margin-bottom:6px}
-.question{font-size:18px;line-height:1.6;white-space:pre-wrap;margin:8px 0 20px;font-weight:500}.feedback,.message{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 20px}
+.question{font-size:18px;line-height:1.6;white-space:pre-wrap;margin:8px 0 20px;font-weight:500}
+.q-ask{margin:0;white-space:pre-wrap}.q-facts{margin:10px 0 0;padding-left:20px;font-size:15px;font-weight:400;line-height:1.55;white-space:normal}.q-facts li{margin:2px 0}.q-figure{margin:12px 0 0;padding:10px 14px;background:#f7f3ee;border:1px solid var(--line);border-radius:6px;font:13px/1.45 var(--mono);font-weight:400;white-space:pre;overflow-x:auto}.q-code{margin:12px 0 0;font-size:13px;font-weight:400;line-height:1.5;white-space:normal}.q-code-title{color:var(--muted);margin-bottom:2px}.q-ref{margin:3px 0}.q-path{font:12.5px var(--mono);color:var(--amber);background:transparent;border:0;padding:0;cursor:pointer;text-align:left}.q-path:hover{text-decoration:underline}.q-note{color:var(--muted)}.q-anchor{display:block;margin:1px 0 0 12px;font:12px var(--mono);color:#6b6158;white-space:pre-wrap;overflow-wrap:anywhere}.q-ask code,.q-facts code,.q-note code{font:0.9em var(--mono);background:#f1ece5;border-radius:3px;padding:0 3px}.diff tr.pointed td{background:#fbeccd}.feedback,.message{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 20px}
 .message.passed{font-size:20px;line-height:1.45;font-weight:500;color:var(--pass);padding:18px 20px;border:1px solid #b9d0b1;border-radius:8px;background:#eef5ea}.message.passed::before{content:"✓ ";font-weight:600}.status.passed-note{font-size:13px;color:var(--muted);margin-top:-8px}.status.passed-note::before{content:none}
 ul{padding-left:22px}.status{font-size:13px;color:var(--muted);margin:0 0 12px}
 .composer{flex-shrink:0;border-top:1px solid var(--line);padding:16px 0 12px}.error{font-size:14px;color:#8d271e;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px}
@@ -128,7 +129,7 @@ footer{flex-shrink:0;display:flex;flex-wrap:wrap;gap:2px 8px;padding:0 0 14px;co
 <div id="skipbar" class="skipbar" hidden><input id="skipreason" maxlength="500" autocomplete="off" placeholder="Why is this urgent? (optional)" aria-label="Reason for skipping"><button id="skipconfirm" class="danger" type="button">Skip and continue</button><button id="skipcancel" class="quiet" type="button">Cancel</button><p>The push goes through without the check. The skip is logged.</p></div>
 <div id="conversation" class="conversation" aria-label="Understanding check conversation">
 <ol id="messages" aria-label="Conversation"></ol>
-<p id="feedback" class="feedback" hidden></p><section id="question" hidden><p id="prompt" class="question"></p><ul id="choices" hidden></ul></section>
+<p id="feedback" class="feedback" hidden></p><section id="question" hidden><div id="prompt" class="question"></div><ul id="choices" hidden></ul></section>
 <p id="message" class="message" role="status" hidden></p><div id="resume" class="resume" hidden><code id="resume-command"></code><button id="resume-copy" class="quiet" type="button">Copy</button></div><div id="status" class="status" role="status" aria-live="polite">Connecting to your local checkpoint…</div><p id="recovery-reason" class="recovery-reason" hidden></p><div id="recovery" class="recovery" hidden></div><div id="consent" class="consent" role="group" aria-labelledby="message" aria-describedby="consent-hint" tabindex="-1" hidden></div>
 </div>
 <section id="evidence" class="evidence" aria-labelledby="evidence-title" hidden><h2 id="evidence-title">Code behind this question</h2><ul id="evidence-list"></ul><p id="evidence-note" class="pane-note"></p></section>
@@ -309,9 +310,9 @@ function history(messages){
    details.open=openGroups.has(item.id);details.ontoggle=()=>{if(details.open)openGroups.add(item.id);else openGroups.delete(item.id);};
    details.append(summary,list);row.append(details);$('messages').append(row);continue;
   }
-  const row=document.createElement('li'),name=document.createElement('div'),body=document.createElement('p');
+  const row=document.createElement('li'),name=document.createElement('div'),body=document.createElement(item.view?'div':'p');
   row.className='turn '+(item.role==='human'?'human':'sphinx')+(item.kind==='question'?' question':item.kind==='notice'?' notice':'')+(item.streaming?' streaming':'');
-  name.className='speaker';name.textContent=item.role==='human'?'You':'Sphinx';body.className='turn-text';body.textContent=item.text;
+  name.className='speaker';name.textContent=item.role==='human'?'You':'Sphinx';body.className='turn-text';if(item.view)questionBody(body,item.view);else body.textContent=item.text;
   row.append(name);
   if(item.kind==='question'&&item.number){const caption=document.createElement('div');caption.className='question-number';caption.textContent='Question '+item.number+(item.followUp?' · Follow-up':'');row.append(caption);}
   row.append(body);
@@ -343,7 +344,7 @@ function render(state){
  $('form').hidden=!['question','working'].includes(state.phase);
  $('recovery').hidden=state.phase!=='recovery';$('consent').hidden=state.phase!=='consent';$('pause').hidden=finished||state.phase==='consent';$('skip').hidden=finished||state.phase==='consent';if(finished||state.phase==='consent')$('skipbar').hidden=true;
  if(state.question){
-  text('prompt',state.question.prompt);$('choices').replaceChildren();
+  if(state.question.view)questionBody($('prompt'),state.question.view);else text('prompt',state.question.prompt);$('choices').replaceChildren();
   for(const choice of state.question.choices||[]){const li=document.createElement('li');li.textContent=choice;$('choices').append(li);}
   $('choices').hidden=!(state.question.choices||[]).length;
   const key=state.id+':'+state.question.id;
@@ -420,6 +421,32 @@ $('skipreason').onkeydown=event=>{if(event.key==='Enter'&&!event.isComposing){ev
 // from the repository enters the DOM through textContent, never markup.
 let change,changeFor,changeLoading=false,filter='all',query='',selected,diff,diffSeq=0,tab='question',lastFiles='',lastEvidence='';const contextFor=new Map();
 const el=(tag,className,value)=>{const node=document.createElement(tag);if(className)node.className=className;if(value!=null)node.textContent=value;return node;};
+// Text with code spans between backticks, built from text nodes only.
+function inline(target,value){String(value).split(String.fromCharCode(96)).forEach((part,index)=>{if(part)target.append(el(index%2?'code':'span',null,part));});}
+// A laid-out question: the question first, then its facts, its figure, and code pointers that open the diff at their line.
+function questionBody(target,view){
+ target.replaceChildren();
+ const ask=el('p','q-ask');inline(ask,view.question);target.append(ask);
+ if(view.situation?.length){const list=el('ul','q-facts');for(const fact of view.situation){const li=el('li');inline(li,fact);list.append(li);}target.append(list);}
+ if(view.figure)target.append(el('pre','q-figure',view.figure));
+ if(view.code?.length){
+  const box=el('div','q-code');box.append(el('div','q-code-title','Start reading at'));
+  for(const pointer of view.code){
+   const row=el('div','q-ref'),link=el('button','q-path',pointer.path+(pointer.line?':'+pointer.line:'')+(pointer.side==='base'?' (before your change)':''));
+   link.type='button';link.onclick=()=>openPointer(pointer);row.append(link);
+   if(pointer.note){const note=el('span','q-note');inline(note,' — '+pointer.note);row.append(note);}
+   if(pointer.anchor)row.append(el('code','q-anchor',pointer.anchor));
+   box.append(row);
+  }
+  target.append(box);
+ }
+}
+function openPointer(pointer){
+ // A pointer to the code before a rename names the old path; the diff is listed under the new one.
+ const file=change?.files?.find(f=>f.path===pointer.path)??change?.files?.find(f=>f.oldPath===pointer.path);
+ if(!file){announce(pointer.path+' is not part of this change. Open it in your editor.');return;}
+ openFile(file.path,{show:true,...(pointer.line?{range:{side:pointer.side==='base'?'old':'new',start:pointer.line,end:pointer.line},point:true}:{})});
+}
 const num=n=>Number(n).toLocaleString('en-US');
 const plural=(n,word)=>num(n)+' '+word+(n===1?'':'s');
 const short=oid=>oid?oid.slice(0,10):'';
@@ -534,7 +561,7 @@ for(const id of ['question','files','diff'])$('tab-'+id).onclick=()=>{setTab(id)
 $('back-question').onclick=()=>{setTab('question');$('response').focus({preventScroll:true});announce('Back to the question. Your answer is kept.');};
 function clearDiff(){$('diff-title').textContent='No file selected';$('diff-meta').textContent=hinted?'Open a file above, or a code reference beside the question.':'Browse the change by opening a file above. Show hint marks the code behind the question.';$('diff-body').replaceChildren();$('diff-note').hidden=true;$('diff-legend').hidden=true;$('context-more').hidden=true;$('context-all').hidden=true;}
 const NOTES={binary:'Binary file. Its contents are not shown and no line counts are reported.',symlink:'Symbolic link changed. The link target is not shown.',submodule:'Submodule pointer changed. Its contents are outside this repository diff.',unsupported:'This file type is not shown.','rename-only':'Renamed without content changes.','mode-only':'Only the file mode changed; no lines changed.',empty:'Empty file. There are no lines to show.','too-large':'This diff is too large to display here. The totals above still count it.','non-utf8':'Not valid UTF-8 text, so the contents are not shown.'};
-async function openFile(path,{show=false,range,quiet=false}={}){
+async function openFile(path,{show=false,range,quiet=false,point=false}={}){
  if(!current||!change)return;
  selected=path;files();if(show)setTab('diff');
  const level=contextFor.get(path)||'3',id=current.id,seq=++diffSeq;
@@ -544,8 +571,8 @@ async function openFile(path,{show=false,range,quiet=false}={}){
   if(seq!==diffSeq||current?.id!==id)return;
   if(!r.ok){diff=undefined;$('diff-body').replaceChildren();$('diff-meta').textContent='';$('diff-note').textContent=r.data.error||'This diff is unavailable.';$('diff-note').hidden=false;return;}
   diff=r.data;
-  if(range&&level!=='all'&&!visible(range)&&!diff.note){contextFor.set(path,'all');return openFile(path,{range,quiet});}
-  drawDiff(quiet?undefined:range,quiet);
+  if(range&&level!=='all'&&!visible(range)&&!diff.note){contextFor.set(path,'all');return openFile(path,{range,quiet,point});}
+  drawDiff(quiet?undefined:range,quiet,point);
  }catch{if(seq===diffSeq){$('diff-meta').textContent='';$('diff-note').textContent='The diff could not be loaded. Your answer is unaffected.';$('diff-note').hidden=false;}}
 }
 function rowsOf(d){return (d?.hunks||[]).flatMap(h=>h.rows);}
@@ -577,7 +604,7 @@ function painter(path){
 }
 function visible(range){return rowsOf(diff).some(row=>row[range.side]!=null&&row[range.side]>=range.start&&row[range.side]<=range.end);}
 function marked(row,ranges){return ranges.some(r=>row[r.side]!=null&&row[r.side]>=r.start&&row[r.side]<=r.end);}
-function drawDiff(focus,quiet=false){
+function drawDiff(focus,quiet=false,point=false){
  const d=diff,ranges=(refs()||[]).filter(ref=>ref.viewPath===d.path).flatMap(ref=>ref.ranges);
  const level=d.context;
  $('diff-title').textContent=d.path;
@@ -595,19 +622,19 @@ function drawDiff(focus,quiet=false){
   if(hiddenLines>0&&level!=='all'){const tr=el('tr','gap'),td=el('td',null,'⋯ '+plural(hiddenLines,'unchanged line')+' not shown');td.colSpan=5;tr.append(td);body.append(tr);}
   const head=el('tr','hunk'),cell=el('td',null,'@@ −'+hunk.oldStart+','+hunk.oldLines+' +'+hunk.newStart+','+hunk.newLines+' @@'+(hunk.section?' '+hunk.section:''));cell.colSpan=5;head.append(cell);body.append(head);
   for(const row of hunk.rows){
-   const hit=ranges.length&&marked(row,ranges);
-   const tr=el('tr',row.type+(hit?' evidence':''));
+   const hit=ranges.length&&marked(row,ranges),pointed=point&&focus&&marked(row,[focus]);
+   const tr=el('tr',row.type+(hit?' evidence':'')+(pointed?' pointed':''));
    const sign=row.type==='addition'?'+':row.type==='deletion'?'−':' ';
    tr.append(el('td','mark',hit?'▸':''),el('td','num',row.old??''),el('td','num',row.new??''),el('td','sign',sign),paint(row,hunk));
    tr.setAttribute('aria-label',(row.type==='addition'?'Added line '+row.new:row.type==='deletion'?'Removed line '+row.old:'Unchanged line '+row.new)+(hit?', read by the reviewer for this question':''));
-   if(hit&&!first&&focus&&marked(row,[focus]))first=tr;
+   if((hit||pointed)&&!first&&focus&&marked(row,[focus]))first=tr;
    body.append(tr);
   }
   if(hunk.cut){const tr=el('tr','gap'),td=el('td',null,'⋯ display limit reached');td.colSpan=5;tr.append(td);body.append(tr);}
   previous=hunk;
  }
  $('diff-body').replaceChildren(...(d.hunks.length?[table]:[]));
- if(first){first.tabIndex=-1;first.scrollIntoView?.({block:'center'});first.focus?.({preventScroll:true});announce('Showing '+d.path+', lines the reviewer read for this question are marked.');}
+ if(first){first.tabIndex=-1;first.scrollIntoView?.({block:'center'});first.focus?.({preventScroll:true});announce(point?'Showing '+d.path+' at the line the question points to.':'Showing '+d.path+', lines the reviewer read for this question are marked.');}
  else if(!quiet)announce('Showing '+d.path+'.');
 }
 $('context-more').onclick=()=>{if(!diff)return;const now=contextFor.get(diff.path)||'3';contextFor.set(diff.path,now==='3'?'25':'all');openFile(diff.path);};

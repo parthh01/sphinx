@@ -75,7 +75,7 @@ function publicFields(state) {
     id: state.id, target: state.target, event: state.event,
     route: state.route && { provider: state.route.provider, model: state.route.model, tier: state.route.tier },
     progress: state.progress, usage: state.usage, tokens: state.tokens,
-    ...(state.question ? { question: { id: state.question.id, prompt: state.question.prompt, choices: state.question.choices || [] } } : {}),
+    ...(state.question ? { question: { id: state.question.id, prompt: state.question.prompt, choices: state.question.choices || [], ...(state.question.view ? { view: state.question.view } : {}) } } : {}),
     // A pass held from an earlier operation shows no question, so its last grade's feedback would read
     // out of context. A pass made on this page is held too, but its transcript already shows that feedback.
     ...(state.feedback && !state.held ? { feedback: state.feedback } : {}),
@@ -136,7 +136,7 @@ export function createBrowserInterview({ env = process.env, signal, timeoutMs = 
     // A question is new by its place as well as its ID: a follow-up's invented ID
     // can match a later question's, which must still be shown.
     if (!question || transcript.some(item => item.kind === 'question' && item.questionId === question.id && item.number === number)) return;
-    say({ role: 'sphinx', kind: 'question', questionId: question.id, number, followUp: transcript.some(item => item.kind === 'question' && item.number === number), text: question.prompt, choices: question.choices || [] });
+    say({ role: 'sphinx', kind: 'question', questionId: question.id, number, followUp: transcript.some(item => item.kind === 'question' && item.number === number), text: question.prompt, choices: question.choices || [], ...(question.view ? { view: question.view } : {}) });
   };
   const streams = new Set();
   const writeEvent = (stream, event) => {

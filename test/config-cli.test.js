@@ -76,6 +76,17 @@ test('saving the call limit preserves global routes and does not copy repository
   assert.equal(JSON.parse(f.ok(['config', '--max-model-calls', '26', '--json'], repo)).maxModelCalls, 26, 'a global setter does not depend on repository parsing');
 });
 
+test('the question style is saved machine-wide from the command line, and an unknown style saves nothing', async t => {
+  const f = await fixture(t);
+  assert.equal(JSON.parse(f.ok(['config', '--question-style', 'structured', '--json'])).config.questionStyle, 'structured');
+  assert.match(f.ok(['config', '--question-style', 'prose']), /New questions are written as one paragraph/);
+  const saved = await readFile(f.configPath, 'utf8');
+  const result = f.run(['config', '--question-style', 'fancy', '--json']);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /questionStyle must be prose, structured/);
+  assert.equal(await readFile(f.configPath, 'utf8'), saved);
+});
+
 test('invalid limits fail before writing while both documented boundaries are accepted', async t => {
   const f = await fixture(t);
   f.ok(['config', '--max-model-calls', '1', '--json']);

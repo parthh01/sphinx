@@ -317,7 +317,7 @@ test('policy hashes ignore object-key ordering and cover only what a check asks'
   // Which operations and files are checked, and how deep: these change the hash.
   const assessment = { version: 2, enabled: false, mode: 'other', events: ['pre-commit'], branches: ['release/*'], remotes: ['upstream'], exclude: ['private/**'], level: 'relaxed', distance: 'low', routing: { ...original.routing, largeMinLines: 200 } };
   // Reviewer routes and run settings do not, so changing them keeps prepared checks and passes.
-  const run = { provider: 'claude', model: 'another-model', models: { ...original.models, large: { provider: 'claude', model: 'sonnet' } }, audit: 'all', maxContextBytes: 50000, timeoutSeconds: 60, receiptHours: 1, maxModelCalls: 5, maxOutputTokens: 8192, allowPaid: true, cliBilling: 'api', agentMaxTurns: 4, toolResultBytes: 8000, backgroundPreparation: false, preparationDebounceMs: 0, workingContext: false, interface: 'terminal', github: { status: false, comment: true, answers: true } };
+  const run = { provider: 'claude', model: 'another-model', models: { ...original.models, large: { provider: 'claude', model: 'sonnet' } }, audit: 'all', questionStyle: 'structured', maxContextBytes: 50000, timeoutSeconds: 60, receiptHours: 1, maxModelCalls: 5, maxOutputTokens: 8192, allowPaid: true, cliBilling: 'api', agentMaxTurns: 4, toolResultBytes: 8000, backgroundPreparation: false, preparationDebounceMs: 0, workingContext: false, interface: 'terminal', github: { status: false, comment: true, answers: true } };
   // A new setting must be placed in one group or the other.
   assert.deepEqual([...Object.keys(assessment), ...Object.keys(run)].sort(), Object.keys(original).sort());
   for (const [key, value] of Object.entries(assessment)) assert.notEqual(policyHash({ ...original, [key]: value }), policyHash(original), key);
@@ -375,6 +375,19 @@ test('understanding distance defaults to mixed, accepts high and low, and a repo
   t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, '.sphinxconfig'), JSON.stringify({ version: 1, distance: 'low' }));
   assert.equal((await loadConfig(dir, { SPHINX_HOME: join(dir, 'home') })).distance, 'low');
+});
+
+test('question style defaults to prose, a repository can choose structured, and it is not assessment policy', async t => {
+  assert.equal(DEFAULT_CONFIG.questionStyle, 'prose');
+  assert.equal(validateConfig({ ...structuredClone(DEFAULT_CONFIG), questionStyle: 'structured' }).questionStyle, 'structured');
+  assert.throws(() => validateConfig({ ...structuredClone(DEFAULT_CONFIG), questionStyle: 'fancy' }), /questionStyle must be prose, structured/);
+  assert.equal(policyHash({ ...DEFAULT_CONFIG, questionStyle: 'structured' }), policyHash(DEFAULT_CONFIG), 'switching style keeps prepared checks and receipts');
+  const { applyInstallOptions } = await import('../src/cli.js');
+  assert.equal(applyInstallOptions(DEFAULT_CONFIG, { 'question-style': 'structured' }).questionStyle, 'structured');
+  const dir = await mkdtemp(join(tmpdir(), 'sphinx-style-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, '.sphinxconfig'), JSON.stringify({ version: 1, questionStyle: 'structured' }));
+  assert.equal((await loadConfig(dir, { SPHINX_HOME: join(dir, 'home') })).questionStyle, 'structured');
 });
 
 test('models.context is optional and validated like a size route', () => {
