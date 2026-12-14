@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { composePrompt, locateLine, questionView, viewText } from '../src/question-view.js';
-import { NEW_QUESTION_SCHEMA, validateNewQuestion, validateQuestion } from '../src/evaluator.js';
+import { NEW_QUESTION_SCHEMA, STRUCTURED_QUESTION_SCHEMA, validateNewQuestion, validateQuestion } from '../src/evaluator.js';
 
 const diff = {
   tool: 'read_diff', args: { path: 'src/cancel.ts' },
@@ -73,23 +73,33 @@ const laidOut = {
   code: [{ path: 'b/src/handler.ts:82', side: 'head', anchor: '} catch (error) {', note: 'per-record catch' }],
 };
 const paths = new Set(['src/handler.ts', 'src/cancel.ts']);
+const structured = { structured: true };
 
 test('a laid-out question shows only what its layout says, and its pointers name supplied paths', () => {
-  const checked = validateNewQuestion(laidOut, paths);
+  const checked = validateNewQuestion(laidOut, paths, structured);
   assert.equal(checked.prompt, 'What does the handler return for this batch? Why?\n\n- Record A resolves as `ambiguous`.\n\nRead:\n- src/handler.ts — per-record catch');
   assert.equal(checked.code[0].path, 'src/handler.ts', 'a decorated path is stored as the supplied path');
-  assert.deepEqual(validateQuestion(checked, paths).code, checked.code, 'a stored laid-out question stays valid');
-  assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], path: 'src/secret.ts' }] }, paths), /outside the supplied evidence/);
-  assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], side: 'left' }] }, paths), /head or base/);
-  assert.throws(() => validateNewQuestion({ ...laidOut, situation: undefined }, paths), /needs all of question, situation, figure and code/);
-  assert.throws(() => validateNewQuestion({ ...laidOut, situation: ['a', 'b', 'c', 'd', 'e'] }, paths), /at most 4 short facts/);
+  assert.deepEqual(validateQuestion(checked, paths, structured).code, checked.code, 'a stored laid-out question stays valid');
+  assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], path: 'src/secret.ts' }] }, paths, structured), /outside the supplied evidence/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], side: 'left' }] }, paths, structured), /head or base/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, situation: undefined }, paths, structured), /needs all of question, situation, figure and code/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, situation: ['a', 'b', 'c', 'd', 'e'] }, paths, structured), /at most 4 short facts/);
 });
 
 test('a model that skips the layout still gives a usable prompt-only question', () => {
   const { question, situation, figure, code, ...plain } = laidOut;
-  const checked = validateNewQuestion({ ...plain, question: null, situation: null, figure: null, code: null }, paths);
+  const checked = validateNewQuestion({ ...plain, question: null, situation: null, figure: null, code: null }, paths, structured);
   assert.equal(checked.prompt, 'Model text that is never shown.');
   assert.equal(Object.hasOwn(checked, 'question'), false);
-  assert.deepEqual(NEW_QUESTION_SCHEMA.required, ['id', 'concept', 'prompt', 'choices', 'expectedAnswer', 'rationale', 'evidence', 'acceptance']);
-  for (const key of ['question', 'situation', 'figure', 'code']) assert.ok(NEW_QUESTION_SCHEMA.properties[key], `${key} is offered to the model`);
+  assert.deepEqual(STRUCTURED_QUESTION_SCHEMA.required, ['id', 'concept', 'prompt', 'choices', 'expectedAnswer', 'rationale', 'evidence', 'acceptance']);
+  for (const key of ['question', 'situation', 'figure', 'code']) assert.ok(STRUCTURED_QUESTION_SCHEMA.properties[key], `${key} is offered to the model`);
+});
+
+test('the default prose style neither asks for a layout nor keeps one a model sends anyway', () => {
+  for (const key of ['question', 'situation', 'figure', 'code']) assert.equal(Object.hasOwn(NEW_QUESTION_SCHEMA.properties, key), false, `${key} is not offered in prose`);
+  const checked = validateNewQuestion(laidOut, paths);
+  assert.equal(checked.prompt, 'Model text that is never shown.', 'the prose prompt is shown as written');
+  for (const key of ['question', 'situation', 'figure', 'code']) assert.equal(Object.hasOwn(checked, key), false);
+  assert.equal(questionView(checked, []), null, 'surfaces show the prompt');
+  assert.doesNotThrow(() => validateNewQuestion({ ...laidOut, situation: undefined }, paths), 'a partial layout is simply dropped');
 });

@@ -968,6 +968,35 @@ test('question prompts follow the configured understanding distance', async t =>
   }
 });
 
+test('question style: prose by default; structured asks for a layout in prompts and schemas', async t => {
+  const schemaFor = request => request.tools.find(tool => tool.function.name === 'finish_review').function.parameters.properties.assessment.properties.questions.items;
+  for (const [questionStyle, structured] of [[undefined, false], ['prose', false], ['structured', true]]) {
+    let request;
+    const { evaluator } = await fixture(t, null, { openRouterTurn: nativeResponse({ questions: [question] }, args => { request ??= args; }) });
+    await evaluator.generateAssessment(snapshot, { ...config, provider: 'openrouter', ...(questionStyle ? { questionStyle } : {}) });
+    const label = String(questionStyle);
+    assert.equal(/Question layout:/.test(JSON.stringify(request.messages)), structured, label);
+    assert.equal(/Anything a question leaves unstated is normal/.test(JSON.stringify(request.messages)), structured, label);
+    assert.equal(Object.hasOwn(schemaFor(request).properties, 'figure'), structured, label);
+  }
+  for (const [questionStyle, structured] of [['prose', false], ['structured', true]]) {
+    const { evaluator, calls } = await fixture(t, { verdict: 'incorrect', feedback: 'No.', evidence: question.evidence, followUp: null });
+    await evaluator.gradeAnswer({ snapshot, question, answer: 'I do not know.', config: { ...config, provider: 'claude', questionStyle }, learn: true }).catch(() => {});
+    const schema = JSON.parse(calls[0].args[calls[0].args.indexOf('--json-schema') + 1]);
+    assert.equal(Object.hasOwn(schema.properties.followUp.properties, 'figure'), structured, `transfer schema, ${questionStyle}`);
+    assert.equal(/Question layout:/.test(calls[0].input), structured, `transfer prompt, ${questionStyle}`);
+  }
+});
+
+test('a laid-out question is graded as read with normal conditions, whatever the current style', async t => {
+  const laidOut = { ...question, question: 'What happens on retry? Why?', situation: ['The first insert succeeded.'], figure: '', code: [{ path: 'src/orders.js', side: 'head', anchor: 'x', note: 'y' }] };
+  for (const [asked, pattern] of [[question, null], [laidOut, /This question is laid out[^\n]*Anything a question leaves unstated is normal/]]) {
+    const { evaluator, calls } = await fixture(t, { questionValid: true, verdict: 'correct', feedback: '', evidence: question.evidence, followUp: null });
+    await evaluator.gradeAnswer({ snapshot, question: asked, answer: 'It runs again.', config: { ...config, provider: 'claude' } }).catch(() => {});
+    if (pattern) assert.match(calls[0].input, pattern); else assert.doesNotMatch(calls[0].input, /This question is laid out|unstated is normal/);
+  }
+});
+
 test('stated preferences steer questions and let a larger change in a skipped area ask none', async t => {
   const change = { ...snapshot, files: ['src/orders.js'], stats: { additions: 900, deletions: 300, files: 30 } };
   const settings = { ...DEFAULT_CONFIG, maxModelCalls: 20, agentMaxTurns: 8 };

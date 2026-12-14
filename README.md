@@ -242,6 +242,7 @@ If a review is rate limited or a CLI fails mid-check, the questionnaire offers t
 | `remotes` | Remote names that trigger push checks; `*` (default) means any |
 | `level` | How many questions: `relaxed`, `standard` (default), or `thorough` |
 | `distance` | `high`: high-level design, meaning what the change does, how it fits into the system, and what it affects. `low`: low-level implementation details, meaning its specific logic, conditions, and edge cases. `mixed` (default): a bit of both. The questionnaire's distance chip changes it for the repository from the next check |
+| `questionStyle` | How new questions are written. `prose` (default): one paragraph. `structured`: a one-sentence question first, then a few short facts, an optional text figure (a timeline, a table of cases, or a flow, with `?` where you predict), and pointers to the lines to start reading (in the browser, a pointer opens the diff at its line). Also machine-wide with `sphinx config --question-style structured` |
 | `exclude` | Extra paths to keep from the reviewer, on top of `.sphinxignore` |
 | `backgroundPreparation` | `false` stops preparing questions in the background after commits |
 | `github` | GitHub commit status and pull request comment; see below |
