@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { composePrompt, locateLine, questionView, viewText } from '../src/question-view.js';
+import { NEW_QUESTION_SCHEMA, validateNewQuestion, validateQuestion } from '../src/evaluator.js';
+
+const diff = {
+  tool: 'read_diff', args: { path: 'src/cancel.ts' },
+  result: { path: 'src/cancel.ts', revision: 'base..head', text: [
+    'diff --git a/x b/y', '--- a/x', '+++ b/y',
+    '@@ -10,4 +10,5 @@ export async function cancel()',
+    '   const targets = await resolve(id)',
+    '-  if (!targets.length) return',
+    "+  if (result.kind === 'ambiguous') {",
+    '+    throw new DataConflictException(id)',
+    '+  }',
+    '   for (const target of targets) {',
+  ].join('\n') },
+};
+const page = {
+  tool: 'read_file', args: { path: 'src/handler.ts', revision: 'head', startLine: 80 },
+  result: { path: 'src/handler.ts', revision: 'head', startLine: 80, endLine: 84, text: '    try {\n      await cancel(record)\n    } catch (error) {\n      failed.push(record.id)\n    }\n' },
+};
+const evidence = [diff, page];
+
+test('a pointer finds its line from the exact source line it quotes, on the side it names', () => {
+  assert.equal(locateLine(evidence, { path: 'src/handler.ts', side: 'head', anchor: '} catch (error) {' }), 82, 'a page counts from its startLine');
+  assert.equal(locateLine(evidence, { path: 'src/cancel.ts', side: 'head', anchor: "if (result.kind === 'ambiguous') {" }), 11, 'an added line takes its new-side number');
+  assert.equal(locateLine(evidence, { path: 'src/cancel.ts', side: 'base', anchor: 'if (!targets.length) return' }), 11, 'a removed line takes its old-side number');
+  assert.equal(locateLine(evidence, { path: 'src/cancel.ts', side: 'head', anchor: 'for (const target of targets) {' }), 14, 'a context line follows the new side');
+  assert.equal(locateLine(evidence, { path: 'src/cancel.ts', side: 'base', anchor: 'for (const target of targets) {' }), 12, 'and the old side');
+});
+
+test('a pointer gets no line rather than a guessed one', () => {
+  assert.equal(locateLine(evidence, { path: 'src/cancel.ts', side: 'head', anchor: 'return null' }), null, 'unknown text');
+  assert.equal(locateLine(evidence, { path: 'src/cancel.ts', side: 'base', anchor: "if (result.kind === 'ambiguous') {" }), null, 'an added line has no base number');
+  assert.equal(locateLine(evidence, { path: 'src/other.ts', side: 'head', anchor: '} catch (error) {' }), null, 'another path');
+  const twice = { ...page, result: { ...page.result, startLine: 1, text: '}\n}\n' } };
+  assert.equal(locateLine([twice], { path: 'src/handler.ts', side: 'head', anchor: '}' }), null, 'a line that appears twice is ambiguous');
+  const fromOffset = { ...page, args: { path: 'src/handler.ts', offset: 12 }, result: { ...page.result, startLine: 3, text: 'catch (error) {\n  next()\n' } };
+  assert.equal(locateLine([fromOffset], { path: 'src/handler.ts', side: 'head', anchor: 'catch (error) {' }), null, 'a page read from a byte offset may start mid-line');
+});
+
+test('the view lists the question first, then facts, figure and pointers, and the stored prompt carries no line numbers', () => {
+  const question = {
+    question: 'What does the handler return for this batch? Why?',
+    situation: ['Record A resolves as `ambiguous`.', ' Record B resolves normally. '],
+    figure: '\nA: resolve -> ambiguous -> ?\nB: resolve -> resolved  -> ?\n',
+    code: [
+      { path: 'src/handler.ts', side: 'head', anchor: '} catch (error) {', note: 'per-record catch' },
+      { path: 'src/cancel.ts', side: 'base', anchor: 'if (!targets.length) return', note: 'removed early return' },
+    ],
+  };
+  const view = questionView(question, evidence);
+  assert.deepEqual(view.situation, ['Record A resolves as `ambiguous`.', 'Record B resolves normally.']);
+  assert.equal(view.figure, 'A: resolve -> ambiguous -> ?\nB: resolve -> resolved  -> ?');
+  assert.deepEqual(view.code.map(pointer => pointer.line), [82, 11]);
+  assert.equal(viewText(view), [
+    'What does the handler return for this batch? Why?',
+    '- Record A resolves as `ambiguous`.\n- Record B resolves normally.',
+    'A: resolve -> ambiguous -> ?\nB: resolve -> resolved  -> ?',
+    'Read:\n- src/handler.ts:82 — per-record catch\n- src/cancel.ts:11 (before your change) — removed early return',
+  ].join('\n\n'));
+  assert.match(composePrompt(question), /Read:\n- src\/handler\.ts — per-record catch\n- src\/cancel\.ts \(before your change\)/);
+  assert.equal(questionView({ prompt: 'An older question.' }, evidence), null);
+});
+
+const laidOut = {
+  id: 'batch', concept: 'Per-record failure', prompt: 'Model text that is never shown.', choices: [],
+  expectedAnswer: 'Only A is returned.', rationale: 'The catch records A and the loop continues.',
+  evidence: [{ path: 'src/handler.ts', reason: 'The per-record catch.' }],
+  acceptance: { prediction: 'Only A is returned as failed.', causalReason: 'Each record has its own catch.' },
+  question: 'What does the handler return for this batch? Why?', situation: ['Record A resolves as `ambiguous`.'], figure: '',
+  code: [{ path: 'b/src/handler.ts:82', side: 'head', anchor: '} catch (error) {', note: 'per-record catch' }],
+};
+const paths = new Set(['src/handler.ts', 'src/cancel.ts']);
+
+test('a laid-out question shows only what its layout says, and its pointers name supplied paths', () => {
+  const checked = validateNewQuestion(laidOut, paths);
+  assert.equal(checked.prompt, 'What does the handler return for this batch? Why?\n\n- Record A resolves as `ambiguous`.\n\nRead:\n- src/handler.ts — per-record catch');
+  assert.equal(checked.code[0].path, 'src/handler.ts', 'a decorated path is stored as the supplied path');
+  assert.deepEqual(validateQuestion(checked, paths).code, checked.code, 'a stored laid-out question stays valid');
+  assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], path: 'src/secret.ts' }] }, paths), /outside the supplied evidence/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], side: 'left' }] }, paths), /head or base/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, situation: undefined }, paths), /needs all of question, situation, figure and code/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, situation: ['a', 'b', 'c', 'd', 'e'] }, paths), /at most 4 short facts/);
+});
+
+test('a model that skips the layout still gives a usable prompt-only question', () => {
+  const { question, situation, figure, code, ...plain } = laidOut;
+  const checked = validateNewQuestion({ ...plain, question: null, situation: null, figure: null, code: null }, paths);
+  assert.equal(checked.prompt, 'Model text that is never shown.');
+  assert.equal(Object.hasOwn(checked, 'question'), false);
+  assert.deepEqual(NEW_QUESTION_SCHEMA.required, ['id', 'concept', 'prompt', 'choices', 'expectedAnswer', 'rationale', 'evidence', 'acceptance']);
+  for (const key of ['question', 'situation', 'figure', 'code']) assert.ok(NEW_QUESTION_SCHEMA.properties[key], `${key} is offered to the model`);
+});

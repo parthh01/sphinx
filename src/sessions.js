@@ -8,6 +8,7 @@ import { selectRoute, evaluatorConfig, questionLimit } from './routing.js';
 import { generateAssessment, gradeAnswer, MODEL_OUTPUT_ERRORS } from './evaluator.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hasPreferences } from './repo-context.js';
+import { questionView, viewText } from './question-view.js';
 
 const now = () => new Date().toISOString();
 export function sessionFile(id, env = process.env) {
@@ -119,6 +120,12 @@ function passWithoutQuestions(session, config, reason, pass = true, hold = false
   session.updatedAt = now();
 }
 
+// What every surface shows of a question. A laid-out question's prompt carries the line numbers its pointers resolve to.
+function publicQuestion(question, evidence) {
+  const view = questionView(question, evidence);
+  return { id: question.id, prompt: view ? viewText(view) : question.prompt, choices: question.choices, ...(view ? { view } : {}) };
+}
+
 export function publicSession(session) {
   const q = session.questions[session.index];
   return {
@@ -130,7 +137,7 @@ export function publicSession(session) {
     ...(session.reviewRetries?.length ? { reviewAttempts: session.reviewRetries.length + 1 } : {}),
     ...(session.preparation ? { preparation: { status: session.preparation.status, ...(session.reviewerCheckpoint ? { resumable: true, minimumReviewerCalls: minimumReviewerCalls(session) } : {}), ...(session.review ? { toolCalls: session.review.toolCalls, compactions: session.review.compactions } : {}) } } : {}),
     // Concept labels are evaluator metadata and may themselves reveal the answer.
-    ...(q && session.status !== 'passed' ? { question: { id: q.id, prompt: q.prompt, choices: q.choices } } : {}),
+    ...(q && session.status !== 'passed' ? { question: publicQuestion(q, session.review?.evidence) } : {}),
     ...(session.lastFeedback ? { feedback: session.lastFeedback } : {}),
     ...(session.status === 'passed' ? { expiresAt: session.expiresAt, ...(session.noQuestionReason ? { noQuestionReason: session.noQuestionReason } : {}), ...(session.held ? { held: true } : {}) } : {}),
   };

@@ -80,12 +80,39 @@ export function printHeader(terminal, { session, score }) {
   terminal.line(style.muted(`  ${'─'.repeat(Math.max(10, terminal.width - 4))}`));
 }
 
+// A laid-out question: the question, its facts, its figure kept unwrapped (cut at the edge on a narrow terminal), and
+// where to start reading.
+function printLayout(terminal, view) {
+  const { style } = terminal, rule = style.amber('┃'), width = terminal.width - 4;
+  const out = text => terminal.line(`  ${rule} ${text}`);
+  for (const line of wrapText(plain(view.question), width, '').split('\n')) out(style.strong(line));
+  if (view.situation.length) {
+    out('');
+    for (const fact of view.situation) wrapText(plain(fact), width - 4, '').split('\n').forEach((line, index) => out(`${index ? ' ' : style.muted('•')} ${line}`));
+  }
+  if (view.figure) {
+    out('');
+    for (const line of plain(view.figure.replace(/\t/gu, '  ')).split('\n')) out(`  ${[...line].slice(0, Math.max(10, width - 2)).join('')}`);
+  }
+  if (view.code.length) {
+    out('');
+    out(style.muted('Start reading at'));
+    for (const pointer of view.code) {
+      // The path:line stays whole on its own line, so terminals can still open it.
+      out(`${style.amber(plain(`${pointer.path}${pointer.line ? `:${pointer.line}` : ''}`))}${pointer.side === 'base' ? style.muted(' (before your change)') : ''}`);
+      if (pointer.note) wrapText(plain(pointer.note), width - 4, '').split('\n').forEach(line => out(`    ${line}`));
+      if (pointer.anchor) out(style.muted(`    › ${[...plain(pointer.anchor)].slice(0, Math.max(10, width - 6)).join('')}`));
+    }
+  }
+}
+
 function printQuestion(terminal, state, { note }) {
   const { style } = terminal;
   terminal.line('');
   const label = `Question ${state.progress.completed + 1} of ${state.progress.total}${note ? ` · ${note}` : ''}`;
   terminal.line(`  ${style.strong(label)}`);
-  block(terminal, state.question.prompt, s => s.amber('┃'));
+  if (state.question.view) printLayout(terminal, state.question.view);
+  else block(terminal, state.question.prompt, s => s.amber('┃'));
   if (state.question.choices?.length) state.question.choices.forEach((choice, index) => terminal.line(`    ${style.muted(`${index + 1}.`)} ${plain(choice)}`));
   terminal.line('');
 }

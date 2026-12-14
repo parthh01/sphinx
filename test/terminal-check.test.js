@@ -244,3 +244,24 @@ test('a saved ungraded answer is shown once and Enter sends it again without ret
   assert.match(output, /Your last dispute was not graded and is saved: It assumes one worker\./);
   assert.deepEqual(sent, [{ text: 'It assumes one worker.', dispute: true }]);
 });
+
+test('a laid-out question prints the question first, its facts, its figure unwrapped, and whole paths to read', async () => {
+  const view = {
+    question: 'Which ids does the handler return for this batch? Why?\u001b[2J',
+    situation: ['Record A resolves as `ambiguous`.', 'Record B resolves normally.'],
+    figure: 'A: resolve -> ambiguous -> ?\nB: resolve -> resolved  -> ?',
+    code: [
+      { path: 'apps/cloud/agency/lambdas/cancel-agency-requests/cancel-agency-requests.ts', side: 'head', line: 84, anchor: '} catch (error) {', note: 'per-record catch' },
+      { path: 'src/old.ts', side: 'base', line: null, anchor: 'if (!response.ok) {', note: 'removed check' },
+    ],
+  };
+  const done = { status: 'passed', question: null, progress: { completed: 1, total: 1 }, verdict: 'correct', feedback: '' };
+  const h = harness({ answers: ['Only A'], results: [done], width: 60, started: { status: 'active', question: question('q1', 'PLAIN_PROMPT', { view }), progress: { completed: 0, total: 1 } } });
+  assert.equal(await h.run(), 0);
+  const out = h.output();
+  assert.match(out, /Question 1 of 1\n {2}┃ Which ids does the handler return for this batch\? Why\?\n {2}┃ \n {2}┃ • Record A resolves as `ambiguous`\.\n {2}┃ • Record B/);
+  assert.match(out, /┃ {3}A: resolve -> ambiguous -> \?\n {2}┃ {3}B: resolve -> resolved {2}-> \?/);
+  assert.match(out, /┃ apps\/cloud\/agency\/lambdas\/cancel-agency-requests\/cancel-agency-requests\.ts:84\n {2}┃ {5}per-record catch\n {2}┃ {5}› \} catch \(error\) \{/, 'a long path:line is never wrapped');
+  assert.match(out, /┃ src\/old\.ts \(before your change\)\n/);
+  assert.doesNotMatch(out, /PLAIN_PROMPT|\u001b\[2J/);
+});

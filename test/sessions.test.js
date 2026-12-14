@@ -938,3 +938,14 @@ test('a pass made for a waiting Git operation is saved held in the same write, b
   assert.equal('held' in await plain.store.start(snapshot.id, plain.config), false);
   assert.equal(await plain.store.approved(snapshot, plain.config), true);
 });
+
+test('a laid-out question reaches every surface with the line numbers its review resolves, and no private fields',async t=>{
+  const laid={...q,choices:[],acceptance:{prediction:'PRIVATE_PREDICTION',causalReason:'PRIVATE_REASON'},question:'Can a repeated request duplicate the operation? Why?',situation:['The same request arrives twice.'],figure:'',code:[{path:'src/order.js',side:'head',anchor:'insert(order)',note:'the unconditional insert'}]};
+  const review={evidence:[{tool:'read_file',args:{path:'src/order.js'},result:{path:'src/order.js',revision:'head',startLine:40,text:'export function save(order) {\n  insert(order)\n}\n'}}]};
+  const {store,config}=await fixture(t,{generate:async()=>({questions:[laid],review})});
+  await store.ensure(snapshot,config);
+  const state=await store.start(snapshot.id,config);
+  assert.equal(state.question.view.code[0].line,41);
+  assert.equal(state.question.prompt,'Can a repeated request duplicate the operation? Why?\n\n- The same request arrives twice.\n\nRead:\n- src/order.js:41 — the unconditional insert');
+  for(const hidden of ['PRIVATE_PREDICTION','PRIVATE_REASON',laid.expectedAnswer,laid.concept])assert.equal(JSON.stringify(state).includes(hidden),false);
+});

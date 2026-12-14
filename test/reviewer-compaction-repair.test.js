@@ -39,7 +39,7 @@ test('Pi resumes compaction inside a reopened repair allowance and preserves the
         // Each field fits its validation limit, but retaining this rejected
         // candidate makes the repair request exceed the active context cap.
         const candidate = turns === 4 ? {
-          ...question, prompt: 'x'.repeat(7400), rationale: 'x'.repeat(11000), expectedAnswer: 'x'.repeat(2600),
+          ...question, prompt: 'x'.repeat(7400), rationale: 'x'.repeat(10400), expectedAnswer: 'x'.repeat(2600),
           evidence: [{ path: 'unread.js', reason: 'An unsupported citation.' }],
         } : question;
         return { calls: [{ id: `turn-${turns}`, name: 'finish_review', arguments: { assessment: { questions: [candidate] }, summary: 'The worker delegates retry handling.' } }] };
