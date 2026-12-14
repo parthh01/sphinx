@@ -216,8 +216,11 @@ function gradeEvidence(evidence, allowedPaths) {
   return cited;
 }
 
-// The layout fields of a question that has them; an older prompt-only question has none.
-function validateLayout(question, allowedPaths) {
+// The layout fields of a question that has them; an older prompt-only question has none. A new question's pointers must
+// name paths it cites (pointerPaths), because grading keeps only the evidence of those paths. A stored question's pointers
+// were checked when it was made and only present it, so they are kept as they are (pointerPaths null): grading must never
+// fail on them.
+function validateLayout(question, pointerPaths) {
   if (!LAYOUT_KEYS.some(key => Object.hasOwn(question, key))) return {};
   text(question.question, 'Question sentence', 400);
   if (!Array.isArray(question.situation) || question.situation.length > 4) fail('Question situation must list at most 4 short facts.');
@@ -228,8 +231,8 @@ function validateLayout(question, allowedPaths) {
   const code = question.code.map((pointer, index) => {
     object(pointer, layoutSchema.code.items.required, `Code pointer ${index + 1}`);
     text(pointer.path, 'Code pointer path', 4096);
-    const path = citedPath(pointer.path, allowedPaths);
-    if (!path) fail(`A code pointer names a path outside the supplied evidence: ${JSON.stringify(pointer.path)}. Retry the assessment.`);
+    const path = pointerPaths ? citedPath(pointer.path, pointerPaths) : pointer.path;
+    if (!path) fail(`A code pointer names a path this question does not cite as evidence: ${JSON.stringify(pointer.path)}. Point to a path the question cites, or cite that path too.`);
     if (!SIDES.includes(pointer.side)) fail('A code pointer side must be head or base.');
     return { path, side: pointer.side, anchor: text(pointer.anchor, 'Code pointer anchor', 300), note: text(pointer.note, 'Code pointer note', 160) };
   });
@@ -238,7 +241,7 @@ function validateLayout(question, allowedPaths) {
 
 export function validateQuestion(question, allowedPaths) {
   object(question, QUESTION_SCHEMA.required, 'Question', ['acceptance', ...LAYOUT_KEYS]);
-  const shown = validateLayout(question, allowedPaths);
+  const shown = validateLayout(question, null);
   text(question.id, 'Question id', 80);
   if (!/^[a-zA-Z0-9_-]+$/u.test(question.id)) fail('Question id must contain only letters, numbers, underscores, and hyphens.');
   text(question.concept, 'Question concept', 500);
@@ -273,7 +276,7 @@ export function validateNewQuestion(question, allowedPaths, { structured = false
   const laidOut = structured && LAYOUT_KEYS.some(key => question[key] !== undefined && question[key] !== null);
   const candidate = laidOut ? question : Object.fromEntries(Object.entries(question).filter(([key]) => !LAYOUT_KEYS.includes(key)));
   if (laidOut && LAYOUT_KEYS.some(key => question[key] === undefined || question[key] === null)) fail('A question with a layout needs all of question, situation, figure and code; Sphinx composes the prompt from them.');
-  const shown = laidOut ? validateLayout(question, allowedPaths) : {};
+  const shown = laidOut ? validateLayout(question, new Set(validateEvidence(question.evidence, allowedPaths, 'Question evidence').map(entry => entry.path))) : {};
   const checked = validateQuestion(laidOut ? { ...candidate, ...shown, prompt: composePrompt(shown) } : candidate, allowedPaths);
   if (!checked.acceptance) fail('New questions need acceptance.prediction and acceptance.causalReason before they can be shown.');
   return checked;
@@ -296,7 +299,7 @@ const LAYOUT_TEXT = `Question layout: the person reads each question next to the
 - question: one direct sentence of at most 30 words, shown first. It asks for exactly one prediction and its reason (end with "Why?" or ask for the reason).
 - situation: two to four short facts, one per item, each at most 20 words, that set up the scenario. Include only facts that change the answer; never spell out normal conditions. No nested clauses or parenthetical conditions.
 - figure: a small monospace sketch whenever the scenario involves two or more steps, cases, records, or components: a numbered timeline for a sequence, a table with one row per case for a comparison, or an arrow flow for data moving between components. Put "?" exactly where the reader must predict, and mark outcomes the scenario already fixes with ✓ or ✗. At most 10 lines of at most 72 characters. Use "" only for a single-condition scenario. Do not drop a comparison or a sequence to fit the one-sentence question: the figure carries it, and several "?" are fine when one mechanism decides them all.
-- code: one to three places to start reading, each {path, side, anchor, note}. path comes from the evidence; side is "head" for code after the change or "base" for code the change removed or replaced; anchor is one complete, distinctive source line (not a brace or a blank line) copied exactly from an observation of that path and side, without a diff's leading +, - or space; note says in a few words what is there.
+- code: one to three places to start reading, each {path, side, anchor, note}. path is one this question cites in its evidence; side is "head" for code after the change or "base" for code the change removed or replaced; anchor is one complete, distinctive source line (not a brace or a blank line) copied exactly from an observation of that path and side, without a diff's leading +, - or space; note says in a few words what is there.
 Code identifiers, enum values, and function and file names are welcome in backticks in every field. No field, including the figure and the code notes, may reveal the answer. ${NORMAL_TEXT}`;
 
 const DISTANCE = {

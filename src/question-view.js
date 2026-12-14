@@ -20,10 +20,16 @@ function lineMatches(evidence, { path, side, anchor }) {
       const lines = result.text.split('\n');
       lines.forEach((line, index) => { if (!(index === 0 && item.args?.offset) && sameLine(line, anchor)) found.add(result.startLine + index); });
     } else if (item.tool === 'read_diff' && result.path === path && typeof result.text === 'string') {
-      let oldLine = 0, newLine = 0, inHunk = false;
+      let oldLine = 0, newLine = 0, inHunk = false, previous = '';
+      // An added or deleted file has no @@ header: its diff is ---/+++ and then every line of the file (see
+      // workspaceDiffText), so a page that starts the diff counts from line 1 after those headers.
+      const fromStart = !(result.offset ?? item.args?.offset);
       for (const line of result.text.split('\n')) {
         const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(line);
+        const wholeFile = !inHunk && fromStart && line.startsWith('+++ ') && previous.startsWith('--- ');
+        previous = line;
         if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]); inHunk = true; continue; }
+        if (wholeFile) { oldLine = 1; newLine = 1; inHunk = true; continue; }
         if (!inHunk || line.startsWith('\\')) continue;
         const sign = line[0], body = line.slice(1);
         if (sign === ' ') { if (sameLine(body, anchor)) found.add(side === 'head' ? newLine : oldLine); oldLine++; newLine++; }

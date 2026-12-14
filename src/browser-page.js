@@ -442,8 +442,10 @@ function questionBody(target,view){
  }
 }
 function openPointer(pointer){
- if(!change?.files?.some(f=>f.path===pointer.path)){announce(pointer.path+' is not part of this change. Open it in your editor.');return;}
- openFile(pointer.path,{show:true,...(pointer.line?{range:{side:pointer.side==='base'?'old':'new',start:pointer.line,end:pointer.line},point:true}:{})});
+ // A pointer to the code before a rename names the old path; the diff is listed under the new one.
+ const file=change?.files?.find(f=>f.path===pointer.path)??change?.files?.find(f=>f.oldPath===pointer.path);
+ if(!file){announce(pointer.path+' is not part of this change. Open it in your editor.');return;}
+ openFile(file.path,{show:true,...(pointer.line?{range:{side:pointer.side==='base'?'old':'new',start:pointer.line,end:pointer.line},point:true}:{})});
 }
 const num=n=>Number(n).toLocaleString('en-US');
 const plural=(n,word)=>num(n)+' '+word+(n===1?'':'s');

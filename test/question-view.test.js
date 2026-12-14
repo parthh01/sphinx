@@ -40,6 +40,16 @@ test('a pointer gets no line rather than a guessed one', () => {
   assert.equal(locateLine([fromOffset], { path: 'src/handler.ts', side: 'head', anchor: 'catch (error) {' }), null, 'a page read from a byte offset may start mid-line');
 });
 
+test('an added or deleted file, whose diff has no @@ header, still numbers its lines from 1', () => {
+  const added = { tool: 'read_diff', args: { path: 'src/fresh.ts' }, result: { path: 'src/fresh.ts', revision: 'base..head', offset: 0, text: '--- /dev/null\n+++ "b/src/fresh.ts"\n+alpha\n+beta\n' } };
+  const removed = { tool: 'read_diff', args: { path: 'src/gone.ts' }, result: { path: 'src/gone.ts', revision: 'base..head', offset: 0, text: 'File modes: 100644 -> (absent)\n--- "a/src/gone.ts"\n+++ /dev/null\n-first\n-second\n\\ No newline at end of file\n' } };
+  assert.equal(locateLine([added], { path: 'src/fresh.ts', side: 'head', anchor: 'beta' }), 2);
+  assert.equal(locateLine([added], { path: 'src/fresh.ts', side: 'base', anchor: 'beta' }), null, 'an added file has no code before the change');
+  assert.equal(locateLine([removed], { path: 'src/gone.ts', side: 'base', anchor: 'second' }), 2);
+  const later = { ...added, args: { path: 'src/fresh.ts', offset: 40 }, result: { ...added.result, offset: 40, text: '--- x\n+++ y\n+beta\n' } };
+  assert.equal(locateLine([later], { path: 'src/fresh.ts', side: 'head', anchor: 'beta' }), null, 'a later page cannot tell where it starts, so it gives no number');
+});
+
 test('the view lists the question first, then facts, figure and pointers, and the stored prompt carries no line numbers', () => {
   const question = {
     question: 'What does the handler return for this batch? Why?',
@@ -80,10 +90,21 @@ test('a laid-out question shows only what its layout says, and its pointers name
   assert.equal(checked.prompt, 'What does the handler return for this batch? Why?\n\n- Record A resolves as `ambiguous`.\n\nRead:\n- src/handler.ts — per-record catch');
   assert.equal(checked.code[0].path, 'src/handler.ts', 'a decorated path is stored as the supplied path');
   assert.deepEqual(validateQuestion(checked, paths, structured).code, checked.code, 'a stored laid-out question stays valid');
-  assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], path: 'src/secret.ts' }] }, paths, structured), /outside the supplied evidence/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], path: 'src/secret.ts' }] }, paths, structured), /does not cite as evidence/);
   assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], side: 'left' }] }, paths, structured), /head or base/);
   assert.throws(() => validateNewQuestion({ ...laidOut, situation: undefined }, paths, structured), /needs all of question, situation, figure and code/);
   assert.throws(() => validateNewQuestion({ ...laidOut, situation: ['a', 'b', 'c', 'd', 'e'] }, paths, structured), /at most 4 short facts/);
+});
+
+test('a pointer names a path its question cites, so grading, which keeps only that evidence, can check the question', () => {
+  // src/cancel.ts was observed, so it is a supplied path, but this question cites only src/handler.ts.
+  const uncited = { ...laidOut, code: [{ path: 'src/cancel.ts', side: 'head', anchor: 'for (const target of targets) {', note: 'the loop' }] };
+  assert.throws(() => validateNewQuestion(uncited, paths, structured), /does not cite as evidence: "src\/cancel\.ts"/);
+  const cited = validateNewQuestion({ ...uncited, evidence: [...laidOut.evidence, { path: 'src/cancel.ts', reason: 'The loop.' }] }, paths, structured);
+  assert.equal(cited.code[0].path, 'src/cancel.ts');
+  // A question stored before this rule still grades: grading passes only the cited paths, and its pointers only present it.
+  const stored = { ...validateNewQuestion(laidOut, paths, structured), code: uncited.code };
+  assert.deepEqual(validateQuestion(stored, new Set(['src/handler.ts'])).code, uncited.code);
 });
 
 test('a model that skips the layout still gives a usable prompt-only question', () => {

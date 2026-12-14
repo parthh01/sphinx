@@ -652,3 +652,16 @@ test('a code pointer opens the diff at its line, and one outside the change says
   rows[1].children[0].onclick(); await flush();
   assert.match(p.nodes.announce.textContent, /lib\/dependency\.js is not part of this change/);
 });
+
+test('a pointer to the code before a rename opens the renamed file at the old line', async () => {
+  const { p, requests } = changePage();
+  const view = { ...laidOutView, code: [{ path: 'src/old.js', side: 'base', line: 5, anchor: 'old', note: 'the replaced line' }] };
+  p.update({ ...withChange, question: { id: 'q1', prompt: 'PLAIN', choices: [], view } }); await flush();
+  p.nodes.prompt.children[3].children[1].children[0].onclick(); await flush();
+  assert.equal(p.nodes['diff-title'].textContent, 'src/new.js');
+  assert.ok(requests.some(url => url.includes('/diff?') && new URL(url, 'http://local').searchParams.get('path') === 'src/new.js'));
+  const pointed = allNodes(p.nodes['diff-body']).filter(node => node.tag === 'tr' && /\bpointed\b/.test(node.className));
+  assert.equal(pointed.length, 1);
+  assert.equal(pointed[0].children.at(-1).textContent, 'old', 'the old-side line, not a new-side one with the same number');
+  assert.doesNotMatch(p.nodes.announce.textContent, /not part of this change/);
+});

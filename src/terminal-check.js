@@ -80,8 +80,8 @@ export function printHeader(terminal, { session, score }) {
   terminal.line(style.muted(`  ${'─'.repeat(Math.max(10, terminal.width - 4))}`));
 }
 
-// A laid-out question: the question, its facts, its figure kept unwrapped (cut at the edge on a narrow terminal), and
-// where to start reading.
+// A laid-out question: the question, its facts, its figure, and where to start reading. A figure line is kept whole when it
+// fits; on a narrow terminal the rest continues on the next line, marked ↳, since the full prompt is not printed too.
 function printLayout(terminal, view) {
   const { style } = terminal, rule = style.amber('┃'), width = terminal.width - 4;
   const out = text => terminal.line(`  ${rule} ${text}`);
@@ -92,7 +92,12 @@ function printLayout(terminal, view) {
   }
   if (view.figure) {
     out('');
-    for (const line of plain(view.figure.replace(/\t/gu, '  ')).split('\n')) out(`  ${[...line].slice(0, Math.max(10, width - 2)).join('')}`);
+    const room = Math.max(10, width - 2);
+    for (const line of plain(view.figure.replace(/\t/gu, '  ')).split('\n')) {
+      const chars = [...line];
+      out(`  ${chars.slice(0, room).join('')}`);
+      for (let at = room; at < chars.length; at += room - 2) out(`  ${style.muted('↳ ')}${chars.slice(at, at + room - 2).join('')}`);
+    }
   }
   if (view.code.length) {
     out('');
