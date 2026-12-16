@@ -8,6 +8,8 @@ export const SIDES = ['head', 'base'];
 
 const trimmed = value => String(value ?? '').trim();
 const sameLine = (source, anchor) => source.trim() === anchor;
+// A page that stops inside a line (partialLine) ends with only the start of that line, which must not match an anchor.
+const wholeLines = result => { const lines = result.text.split('\n'); if (result.partialLine) lines.pop(); return lines; };
 
 // The line numbers at which anchor appears on one side of one path, across every observation of that path.
 function lineMatches(evidence, { path, side, anchor }) {
@@ -17,14 +19,13 @@ function lineMatches(evidence, { path, side, anchor }) {
     if (!result || typeof result !== 'object') continue;
     if (item.tool === 'read_file' && result.path === path && (result.revision ?? 'head') === side && typeof result.text === 'string' && Number.isSafeInteger(result.startLine)) {
       // A page read from a byte offset may begin inside a line; its first line is then only a fragment.
-      const lines = result.text.split('\n');
-      lines.forEach((line, index) => { if (!(index === 0 && item.args?.offset) && sameLine(line, anchor)) found.add(result.startLine + index); });
+      wholeLines(result).forEach((line, index) => { if (!(index === 0 && item.args?.offset) && sameLine(line, anchor)) found.add(result.startLine + index); });
     } else if (item.tool === 'read_diff' && result.path === path && typeof result.text === 'string') {
       let oldLine = 0, newLine = 0, inHunk = false, previous = '';
       // An added or deleted file has no @@ header: its diff is ---/+++ and then every line of the file (see
       // workspaceDiffText), so a page that starts the diff counts from line 1 after those headers.
       const fromStart = !(result.offset ?? item.args?.offset);
-      for (const line of result.text.split('\n')) {
+      for (const line of wholeLines(result)) {
         const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(line);
         const wholeFile = !inHunk && fromStart && line.startsWith('+++ ') && previous.startsWith('--- ');
         previous = line;

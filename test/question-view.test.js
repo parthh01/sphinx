@@ -50,6 +50,19 @@ test('an added or deleted file, whose diff has no @@ header, still numbers its l
   assert.equal(locateLine([later], { path: 'src/fresh.ts', side: 'head', anchor: 'beta' }), null, 'a later page cannot tell where it starts, so it gives no number');
 });
 
+test('a page that stops inside a line does not match its last fragment, but a page that ends on a whole line does', () => {
+  const cutDiff = { tool: 'read_diff', args: { path: 'src/fresh.ts' }, result: { path: 'src/fresh.ts', revision: 'base..head', offset: 0, partialLine: true, truncated: true, text: '--- /dev/null\n+++ "b/src/fresh.ts"\n+alpha\n+return result' } };
+  assert.equal(locateLine([cutDiff], { path: 'src/fresh.ts', side: 'head', anchor: 'return result' }), null, 'the source line may be return result.value;');
+  assert.equal(locateLine([cutDiff], { path: 'src/fresh.ts', side: 'head', anchor: 'alpha' }), 1, 'the complete lines before it still match');
+  assert.equal(locateLine([{ ...cutDiff, result: { ...cutDiff.result, partialLine: false } }], { path: 'src/fresh.ts', side: 'head', anchor: 'return result' }), 2, 'a whole last line still matches');
+  const cutHunk = { ...diff, result: { ...diff.result, partialLine: true, truncated: true, text: '@@ -10,2 +10,2 @@\n   const targets = await resolve(id)\n-  if (!targets' } };
+  assert.equal(locateLine([cutHunk], { path: 'src/cancel.ts', side: 'base', anchor: 'if (!targets' }), null, 'nor in an ordinary hunk');
+  const cutPage = { ...page, result: { ...page.result, partialLine: true, truncated: true, text: '    try {\n      await cancel' } };
+  assert.equal(locateLine([cutPage], { path: 'src/handler.ts', side: 'head', anchor: 'await cancel' }), null, 'nor in a file page');
+  assert.equal(locateLine([cutPage], { path: 'src/handler.ts', side: 'head', anchor: 'try {' }), 80);
+  assert.equal(locateLine([{ ...cutPage, result: { ...cutPage.result, partialLine: false } }], { path: 'src/handler.ts', side: 'head', anchor: 'await cancel' }), 81, 'a file whose last line has no newline still matches it');
+});
+
 test('the view lists the question first, then facts, figure and pointers, and the stored prompt carries no line numbers', () => {
   const question = {
     question: 'What does the handler return for this batch? Why?',
