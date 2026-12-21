@@ -85,6 +85,24 @@ test('a repeat on a later diff page, before any hunk header, makes the anchor am
   assert.equal(line('head', ' y\n@@ -40,1 +50,1 @@\n z\n', 'z'), 50, 'numbering resumes at the next hunk header');
 });
 
+// The pages read_diff returns for a text cut at these byte offsets.
+const cutPages = (text, ...cuts) => [0, ...cuts].map((offset, index) => {
+  const bytes = Buffer.from(text), end = cuts[index] ?? bytes.length, page = bytes.subarray(offset, end).toString();
+  return { tool: 'read_diff', args: { path: 'a.js', ...(offset ? { offset } : {}) }, result: { path: 'a.js', revision: 'base..head', offset, text: page, nextOffset: end < bytes.length ? end : null, partialLine: end < bytes.length && !page.endsWith('\n') } };
+});
+
+test('pages that touch or overlap are read as one text, so a cut never hides, invents or misnumbers a line', () => {
+  const at = (evidence, anchor) => locateLine(evidence, { path: 'a.js', side: 'head', anchor });
+  const start = '@@ -1,3 +1,3 @@\n one()\n const s = "', header = cutPages(`${start}@@ -90 +90 @@";\n target()\n`, start.length);
+  assert.equal(at(header, 'target()'), 3, 'the rest of a cut line is not a hunk header, even if it looks like one');
+  assert.equal(at(header.slice(1), 'target()'), null, 'nor when the page before it was not kept');
+  assert.equal(at(cutPages('@@ -1,3 +1,3 @@\n go()\n x\n go()\n', 27), 'go()'), null, 'a repeat that a cut splits is still a repeat');
+  const text = '@@ -5,3 +5,3 @@\n é()\n two()\n three()\n';
+  const [first, second] = cutPages(text, Buffer.byteLength(text) - 6);
+  assert.equal(at([second, first], 'three()'), 7, 'a cut line is whole again, in whatever order the pages were read');
+  assert.equal(at([first, ...cutPages(text)], 'three()'), 7, 'a longer page that overlaps completes a shorter one');
+});
+
 test('the view lists the question first, then facts, figure and pointers, and the stored prompt carries no line numbers', () => {
   const question = {
     question: 'What does the handler return for this batch? Why?',

@@ -8,55 +8,66 @@ export const SIDES = ['head', 'base'];
 
 const trimmed = value => String(value ?? '').trim();
 const sameLine = (source, anchor) => source.trim() === anchor;
-// A page that stops inside a line (partialLine) ends with only the start of that line, which must not match an anchor.
-const wholeLines = result => { const lines = result.text.split('\n'); if (result.partialLine) lines.pop(); return lines; };
 
-// Whether a page read from a byte offset is known to begin on a whole line: another page of the same text ended right
-// there, on a whole line.
-const followsWholeLine = (page, pages) => pages.some(other => other?.tool === page.tool && other.result?.path === page.result.path
-  && (other.result.revision ?? 'head') === (page.result.revision ?? 'head') && other.result.nextOffset === page.args.offset && !other.result.partialLine);
+// The pages of one text (a file on one side, or a diff) joined where they touch or overlap, in order. A page can start or
+// stop inside a line, and a diff page can start inside a hunk, so lines are only read from the joined text.
+function joinedPages(pages) {
+  const runs = [];
+  const placed = pages.map(({ args, result }) => {
+    // A page read from line N starts on a whole line; one read from a byte offset may start inside a line.
+    const offset = result.offset ?? args?.offset ?? (result.startLine > 1 ? null : 0);
+    return { offset, bytes: Buffer.from(result.text), startLine: result.startLine, partialLine: Boolean(result.partialLine), wholeStart: !args?.offset };
+  }).sort((one, other) => (one.offset ?? -1) - (other.offset ?? -1));
+  for (const page of placed) {
+    const run = runs.at(-1);
+    if (!run || run.offset === null || page.offset > run.offset + run.bytes.length) { runs.push(page); continue; }
+    if (page.offset === run.offset) run.wholeStart ||= page.wholeStart;
+    const seen = run.offset + run.bytes.length - page.offset;
+    if (page.bytes.length > seen) { run.bytes = Buffer.concat([run.bytes, page.bytes.subarray(seen)]); run.partialLine = page.partialLine; }
+  }
+  return runs.map(run => {
+    const lines = run.bytes.toString('utf8').split('\n');
+    if (run.partialLine) lines.pop(); // only the start of a line, which must not match an anchor
+    return { ...run, lines };
+  });
+}
 
 // The line numbers at which anchor appears on one side of one path, across every observation of that path. None when it
 // also appears on a line whose number is unknown, because the anchor may then name more than one line.
 function lineMatches(evidence, { path, side, anchor }) {
-  const found = new Set(), pages = Array.isArray(evidence) ? evidence : [];
+  const found = new Set(), items = (Array.isArray(evidence) ? evidence : []).filter(item => item?.result && typeof item.result === 'object');
+  const pagesOf = (tool, matches) => joinedPages(items.filter(({ tool: used, result }) => used === tool && result.path === path && typeof result.text === 'string' && matches(result)));
   let unnumbered = false;
-  for (const item of pages) {
-    const result = item?.result;
-    if (!result || typeof result !== 'object') continue;
-    if (item.tool === 'read_file' && result.path === path && (result.revision ?? 'head') === side && typeof result.text === 'string' && Number.isSafeInteger(result.startLine)) {
-      // A page read from a byte offset may begin inside a line; its first line may then be only a fragment.
-      const fragment = Boolean(item.args?.offset) && !followsWholeLine(item, pages);
-      wholeLines(result).forEach((line, index) => {
-        if (!sameLine(line, anchor)) return;
-        if (index === 0 && fragment) unnumbered = true; else found.add(result.startLine + index);
-      });
-    } else if (item.tool === 'read_diff' && result.path === path && typeof result.text === 'string') {
-      let oldLine = 0, newLine = 0, inHunk = false, previous = '';
+  for (const run of pagesOf('read_file', result => (result.revision ?? 'head') === side && Number.isSafeInteger(result.startLine))) {
+    run.lines.forEach((line, index) => {
+      if (!sameLine(line, anchor)) return;
+      if (index === 0 && !run.wholeStart) unnumbered = true; else found.add(run.startLine + index);
+    });
+  }
+  for (const run of pagesOf('read_diff', () => true)) {
+    let oldLine = 0, newLine = 0, inHunk = false, previous = '';
+    run.lines.forEach((line, index) => {
+      // The first line of a run that starts later in the diff may be the end of a source line that only looks like a header.
+      const hunk = (index > 0 || !run.offset) && /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(line);
       // An added or deleted file has no @@ header: its diff is ---/+++ and then every line of the file (see
-      // workspaceDiffText), so a page that starts the diff counts from line 1 after those headers.
-      const fromStart = !(result.offset ?? item.args?.offset);
-      for (const line of wholeLines(result)) {
-        const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(line);
-        const wholeFile = !inHunk && fromStart && line.startsWith('+++ ') && previous.startsWith('--- ');
-        previous = line;
-        if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]); inHunk = true; continue; }
-        if (wholeFile) { oldLine = 1; newLine = 1; inHunk = true; continue; }
-        if (line.startsWith('\\')) continue;
-        const sign = line[0], body = line.slice(1);
-        if (!inHunk) {
-          // A later page starts inside a hunk whose header it does not show, so its first lines have no number.
-          if (!fromStart && (sign === ' ' || sign === (side === 'head' ? '+' : '-')) && sameLine(body, anchor)) unnumbered = true;
-          continue;
-        }
-        if (sign === ' ') { if (sameLine(body, anchor)) found.add(side === 'head' ? newLine : oldLine); oldLine++; newLine++; }
-        else if (sign === '+') { if (side === 'head' && sameLine(body, anchor)) found.add(newLine); newLine++; }
-        else if (sign === '-') { if (side === 'base' && sameLine(body, anchor)) found.add(oldLine); oldLine++; }
-      }
-    } else if (item.tool === 'search' && Array.isArray(result.matches)) {
-      for (const match of result.matches) {
-        if (match?.path === path && (match.revision ?? 'head') === side && !match.truncated && typeof match.text === 'string' && Number.isSafeInteger(match.line) && sameLine(match.text, anchor)) found.add(match.line);
-      }
+      // workspaceDiffText), so a run that starts the diff counts from line 1 after those headers.
+      const wholeFile = !inHunk && !run.offset && line.startsWith('+++ ') && previous.startsWith('--- ');
+      previous = line;
+      if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]); inHunk = true; return; }
+      if (wholeFile) { oldLine = 1; newLine = 1; inHunk = true; return; }
+      if (line.startsWith('\\')) return;
+      const sign = line[0], matches = (sign === ' ' || sign === (side === 'head' ? '+' : '-')) && sameLine(line.slice(1), anchor);
+      // Before its first header, a run that starts later in the diff is inside a hunk whose line numbers are unknown.
+      if (!inHunk) { if (matches && run.offset) unnumbered = true; return; }
+      if (matches) found.add(side === 'head' ? newLine : oldLine);
+      if (sign === ' ' || sign === '-') oldLine++;
+      if (sign === ' ' || sign === '+') newLine++;
+    });
+  }
+  for (const { tool, result } of items) {
+    if (tool !== 'search' || !Array.isArray(result.matches)) continue;
+    for (const match of result.matches) {
+      if (match?.path === path && (match.revision ?? 'head') === side && !match.truncated && typeof match.text === 'string' && Number.isSafeInteger(match.line) && sameLine(match.text, anchor)) found.add(match.line);
     }
   }
   return unnumbered ? new Set() : found;
