@@ -223,11 +223,11 @@ function gradeEvidence(evidence, allowedPaths) {
 function validateLayout(question, pointerPaths) {
   if (!LAYOUT_KEYS.some(key => Object.hasOwn(question, key))) return {};
   text(question.question, 'Question sentence', 400);
-  if (!Array.isArray(question.situation) || question.situation.length > 4) fail('Question situation must list at most 4 short facts.');
+  if (!Array.isArray(question.situation) || question.situation.length < 1 || question.situation.length > 4) fail('Question situation must list 1 to 4 short facts.');
   question.situation.forEach(fact => text(fact, 'Situation fact', 240));
   if (typeof question.figure !== 'string' || question.figure.length > 1200) fail('Question figure must be text of at most 1200 characters, or empty.');
   if (question.figure.trim()) text(question.figure, 'Question figure', 1200);
-  if (!Array.isArray(question.code) || question.code.length > 3) fail('Question code pointers must list at most 3 places to read.');
+  if (!Array.isArray(question.code) || question.code.length < 1 || question.code.length > 3) fail('Question code pointers must list 1 to 3 places to read.');
   const code = question.code.map((pointer, index) => {
     object(pointer, layoutSchema.code.items.required, `Code pointer ${index + 1}`);
     text(pointer.path, 'Code pointer path', 4096);

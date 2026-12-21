@@ -11,15 +11,26 @@ const sameLine = (source, anchor) => source.trim() === anchor;
 // A page that stops inside a line (partialLine) ends with only the start of that line, which must not match an anchor.
 const wholeLines = result => { const lines = result.text.split('\n'); if (result.partialLine) lines.pop(); return lines; };
 
-// The line numbers at which anchor appears on one side of one path, across every observation of that path.
+// Whether a page read from a byte offset is known to begin on a whole line: another page of the same text ended right
+// there, on a whole line.
+const followsWholeLine = (page, pages) => pages.some(other => other?.tool === page.tool && other.result?.path === page.result.path
+  && (other.result.revision ?? 'head') === (page.result.revision ?? 'head') && other.result.nextOffset === page.args.offset && !other.result.partialLine);
+
+// The line numbers at which anchor appears on one side of one path, across every observation of that path. None when it
+// also appears on a line whose number is unknown, because the anchor may then name more than one line.
 function lineMatches(evidence, { path, side, anchor }) {
-  const found = new Set();
-  for (const item of Array.isArray(evidence) ? evidence : []) {
+  const found = new Set(), pages = Array.isArray(evidence) ? evidence : [];
+  let unnumbered = false;
+  for (const item of pages) {
     const result = item?.result;
     if (!result || typeof result !== 'object') continue;
     if (item.tool === 'read_file' && result.path === path && (result.revision ?? 'head') === side && typeof result.text === 'string' && Number.isSafeInteger(result.startLine)) {
-      // A page read from a byte offset may begin inside a line; its first line is then only a fragment.
-      wholeLines(result).forEach((line, index) => { if (!(index === 0 && item.args?.offset) && sameLine(line, anchor)) found.add(result.startLine + index); });
+      // A page read from a byte offset may begin inside a line; its first line may then be only a fragment.
+      const fragment = Boolean(item.args?.offset) && !followsWholeLine(item, pages);
+      wholeLines(result).forEach((line, index) => {
+        if (!sameLine(line, anchor)) return;
+        if (index === 0 && fragment) unnumbered = true; else found.add(result.startLine + index);
+      });
     } else if (item.tool === 'read_diff' && result.path === path && typeof result.text === 'string') {
       let oldLine = 0, newLine = 0, inHunk = false, previous = '';
       // An added or deleted file has no @@ header: its diff is ---/+++ and then every line of the file (see
@@ -31,8 +42,13 @@ function lineMatches(evidence, { path, side, anchor }) {
         previous = line;
         if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]); inHunk = true; continue; }
         if (wholeFile) { oldLine = 1; newLine = 1; inHunk = true; continue; }
-        if (!inHunk || line.startsWith('\\')) continue;
+        if (line.startsWith('\\')) continue;
         const sign = line[0], body = line.slice(1);
+        if (!inHunk) {
+          // A later page starts inside a hunk whose header it does not show, so its first lines have no number.
+          if (!fromStart && (sign === ' ' || sign === (side === 'head' ? '+' : '-')) && sameLine(body, anchor)) unnumbered = true;
+          continue;
+        }
         if (sign === ' ') { if (sameLine(body, anchor)) found.add(side === 'head' ? newLine : oldLine); oldLine++; newLine++; }
         else if (sign === '+') { if (side === 'head' && sameLine(body, anchor)) found.add(newLine); newLine++; }
         else if (sign === '-') { if (side === 'base' && sameLine(body, anchor)) found.add(oldLine); oldLine++; }
@@ -43,7 +59,7 @@ function lineMatches(evidence, { path, side, anchor }) {
       }
     }
   }
-  return found;
+  return unnumbered ? new Set() : found;
 }
 
 /** The line an anchor names, or null when the observations do not pin it to exactly one line. */

@@ -63,6 +63,28 @@ test('a page that stops inside a line does not match its last fragment, but a pa
   assert.equal(locateLine([{ ...cutPage, result: { ...cutPage.result, partialLine: false } }], { path: 'src/handler.ts', side: 'head', anchor: 'await cancel' }), 81, 'a file whose last line has no newline still matches it');
 });
 
+test('a file page that continues after a whole line numbers its first line', () => {
+  const at = (offset, startLine, text, more = {}) => ({ tool: 'read_file', args: { path: 'a.js', ...(offset ? { offset } : {}) }, result: { path: 'a.js', revision: 'head', offset, startLine, text, nextOffset: null, partialLine: false, ...more } });
+  const pointer = { path: 'a.js', side: 'head', anchor: 'next()' };
+  const first = at(0, 1, 'start()\nmiddle()\n', { nextOffset: 17 }), second = at(17, 3, 'next()\nend()\n');
+  assert.equal(locateLine([first, second], pointer), 3, 'the page before it ended on a whole line');
+  assert.equal(locateLine([second], pointer), null, 'without that page the first line may be a fragment');
+  assert.equal(locateLine([at(0, 1, 'start()\nmiddle()\nawait ', { nextOffset: 23, partialLine: true }), at(23, 3, 'next()\nend()\n')], pointer), null, 'it is one when the page before it stopped inside the line');
+  assert.equal(locateLine([at(0, 1, 'next()\nmiddle()\n', { nextOffset: 16 }), at(16, 3, 'next()\n')], pointer), null, 'a repeat at the page boundary is ambiguous');
+  assert.equal(locateLine([at(0, 1, 'next()\n'), at(500, 101, 'next()\n')], pointer), null, 'and so is a repeat whose own line is uncertain');
+});
+
+test('a repeat on a later diff page, before any hunk header, makes the anchor ambiguous on the sides that line is on', () => {
+  const start = { ...diff, result: { ...diff.result, offset: 0, text: '@@ -1,9 +1,9 @@\n }\n x\n' } };
+  const later = text => ({ tool: 'read_diff', args: { path: 'src/cancel.ts', offset: 24 }, result: { ...diff.result, offset: 24, text } });
+  const line = (side, text, anchor = '}') => locateLine([start, later(text)], { path: 'src/cancel.ts', side, anchor });
+  assert.deepEqual([line('head', ' }\n'), line('base', ' }\n')], [null, null], 'a context line is on both sides');
+  assert.deepEqual([line('head', '+}\n'), line('base', '+}\n')], [null, 1], 'an added line only on head');
+  assert.deepEqual([line('head', '-}\n'), line('base', '-}\n')], [1, null], 'a removed line only on base');
+  assert.equal(line('head', ' y\n'), 1, 'other lines there change nothing');
+  assert.equal(line('head', ' y\n@@ -40,1 +50,1 @@\n z\n', 'z'), 50, 'numbering resumes at the next hunk header');
+});
+
 test('the view lists the question first, then facts, figure and pointers, and the stored prompt carries no line numbers', () => {
   const question = {
     question: 'What does the handler return for this batch? Why?',
@@ -106,7 +128,9 @@ test('a laid-out question shows only what its layout says, and its pointers name
   assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], path: 'src/secret.ts' }] }, paths, structured), /does not cite as evidence/);
   assert.throws(() => validateNewQuestion({ ...laidOut, code: [{ ...laidOut.code[0], side: 'left' }] }, paths, structured), /head or base/);
   assert.throws(() => validateNewQuestion({ ...laidOut, situation: undefined }, paths, structured), /needs all of question, situation, figure and code/);
-  assert.throws(() => validateNewQuestion({ ...laidOut, situation: ['a', 'b', 'c', 'd', 'e'] }, paths, structured), /at most 4 short facts/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, situation: ['a', 'b', 'c', 'd', 'e'] }, paths, structured), /1 to 4 short facts/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, situation: [] }, paths, structured), /1 to 4 short facts/);
+  assert.throws(() => validateNewQuestion({ ...laidOut, code: [] }, paths, structured), /1 to 3 places to read/);
 });
 
 test('a pointer names a path its question cites, so grading, which keeps only that evidence, can check the question', () => {
