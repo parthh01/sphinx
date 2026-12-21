@@ -191,6 +191,7 @@ Call caps bound requests and byte limits bound evidence. Neither is a dollar or 
 | `remotes` | Remote name patterns for pushes; default `*` |
 | `level` | `relaxed`, `standard`, or `thorough` |
 | `distance` | `high`: high-level design (what the change does, how it fits into the system, what it affects); `low`: low-level implementation details (its specific logic, conditions, and edge cases); `mixed` (default): a bit of both. The questionnaire's distance chip saves a change here when the current check ends |
+| `questionStyle` | `prose` (default): each question is one paragraph. `structured`: the evaluator writes a one-sentence question, one to four short facts, an optional monospace figure with `?` where the reader predicts, and up to three code pointers. A pointer quotes a source line, and Sphinx finds its line number in what the review observed. Machine-wide: `sphinx config --question-style <prose\|structured>`. It changes how questions are written, not what a check asks, so switching keeps prepared checks and receipts; questions already prepared keep their style |
 | `exclude` | Extra ignore patterns, added to machine-wide ones |
 | `backgroundPreparation` | `false` opts this repository out |
 | `github` | GitHub stamps; see [below](#github-commit-status-and-pull-requests) |

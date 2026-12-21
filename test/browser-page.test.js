@@ -609,3 +609,59 @@ test('a saved ungraded answer or dispute is restored when its question opens, ke
   d.update({ ...question, sequence: 2, draft: { kind: 'dispute', text: 'It assumes a unique index.' } });
   assert.equal(d.nodes.response.value, 'Edited.');
 });
+
+const allNodes = node => [node, ...(node.children || []).flatMap(allNodes)];
+const laidOutView = {
+  question: 'Does the new `row` reach <b>callers</b>? Why?',
+  situation: ['A caller passes `<img src=x onerror=steal()>`.'],
+  figure: 'caller -> render -> ?',
+  code: [
+    { path: 'src/new.js', side: 'head', line: 6, anchor: 'more', note: 'the added `row`' },
+    { path: 'lib/dependency.js', side: 'head', line: 3, anchor: 'export const x = 1', note: 'unchanged dependency' },
+  ],
+};
+
+test('a laid-out question is built from text nodes, in the transcript and the open question', async () => {
+  const p = page();
+  const laid = { ...question, question: { id: 'q1', prompt: 'PLAIN', choices: [], view: laidOutView } };
+  p.update(laid);
+  const [ask, facts, figure, code] = p.nodes.prompt.children;
+  assert.equal(ask.className, 'q-ask');
+  assert.deepEqual(ask.children.map(node => [node.tag, node.textContent]), [['span', 'Does the new '], ['code', 'row'], ['span', ' reach <b>callers</b>? Why?']]);
+  assert.equal(facts.children[0].children[1].textContent, '<img src=x onerror=steal()>');
+  assert.equal(figure.tag, 'pre'); assert.equal(figure.textContent, 'caller -> render -> ?');
+  assert.deepEqual(code.children.slice(1).map(row => row.children[0].textContent), ['src/new.js:6', 'lib/dependency.js:3']);
+  assert.equal(code.children[1].children[2].textContent, 'more');
+  p.update({ ...laid, sequence: 2, messages: [{ id: 'm1', role: 'sphinx', kind: 'question', questionId: 'q1', number: 1, text: 'PLAIN', choices: [], view: laidOutView }] });
+  const body = p.nodes.messages.children[0].children.at(-1);
+  assert.equal(body.tag, 'div');
+  assert.equal(body.children[0].className, 'q-ask');
+  assert.ok(!allNodes(p.nodes.messages).some(node => node.textContent === 'PLAIN'));
+});
+
+test('a code pointer opens the diff at its line, and one outside the change says so', async () => {
+  const { p } = changePage();
+  p.update({ ...withChange, question: { id: 'q1', prompt: 'PLAIN', choices: [], view: laidOutView } }); await flush();
+  const rows = p.nodes.prompt.children[3].children.slice(1);
+  rows[0].children[0].onclick(); await flush();
+  assert.equal(p.nodes['diff-title'].textContent, 'src/new.js');
+  const pointed = allNodes(p.nodes['diff-body']).filter(node => node.tag === 'tr' && /\bpointed\b/.test(node.className));
+  assert.equal(pointed.length, 1);
+  assert.equal(pointed[0].children.at(-1).textContent, 'more');
+  assert.match(p.nodes.announce.textContent, /src\/new\.js at the line the question points to/);
+  rows[1].children[0].onclick(); await flush();
+  assert.match(p.nodes.announce.textContent, /lib\/dependency\.js is not part of this change/);
+});
+
+test('a pointer to the code before a rename opens the renamed file at the old line', async () => {
+  const { p, requests } = changePage();
+  const view = { ...laidOutView, code: [{ path: 'src/old.js', side: 'base', line: 5, anchor: 'old', note: 'the replaced line' }] };
+  p.update({ ...withChange, question: { id: 'q1', prompt: 'PLAIN', choices: [], view } }); await flush();
+  p.nodes.prompt.children[3].children[1].children[0].onclick(); await flush();
+  assert.equal(p.nodes['diff-title'].textContent, 'src/new.js');
+  assert.ok(requests.some(url => url.includes('/diff?') && new URL(url, 'http://local').searchParams.get('path') === 'src/new.js'));
+  const pointed = allNodes(p.nodes['diff-body']).filter(node => node.tag === 'tr' && /\bpointed\b/.test(node.className));
+  assert.equal(pointed.length, 1);
+  assert.equal(pointed[0].children.at(-1).textContent, 'old', 'the old-side line, not a new-side one with the same number');
+  assert.doesNotMatch(p.nodes.announce.textContent, /not part of this change/);
+});
