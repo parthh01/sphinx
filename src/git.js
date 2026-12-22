@@ -421,6 +421,24 @@ export async function commitSnapshot({ cwd = process.cwd(), config, env = proces
   });
 }
 
+// Where remote.<name>.push maps a branch, as a full ref, or null when it does not.
+// %(push:remoteref) answers only for a mapping whose source is a full ref, and gives a
+// short destination (main) as written. Git push also accepts short names on either side,
+// so those are read from config: a short destination is a branch, as Git makes it when it
+// creates one. HEAD and negative refspecs are not resolved.
+async function pushMapping(run, remote, sourceRef) {
+  const known = await run(['for-each-ref', '--format=%(push:remoteref)', sourceRef]);
+  if (known.startsWith('refs/')) return known;
+  const names = [sourceRef, sourceRef.slice('refs/heads/'.length)];
+  for (const refspec of (await run(['config', '--get-all', `remote.${remote}.push`])).split('\n')) {
+    const [source, destination = source] = refspec.replace(/^\+/, '').split(':');
+    if (!names.includes(source) || !destination) continue;
+    if (names.includes(destination)) return sourceRef;
+    return destination.startsWith('refs/') ? destination : `refs/heads/${destination}`;
+  }
+  return null;
+}
+
 /**
  * Where git push sends a local branch, from local config and refs only, or null when
  * plain git push names no destination (push.default nothing, no remote, or the "." remote).
@@ -432,6 +450,7 @@ export async function commitSnapshot({ cwd = process.cwd(), config, env = proces
  * tracked: under push.default simple, the branch it tracks on that remote under another
  * name, which plain git push refuses to reach: a branch tracked there was pushed there by
  * name, so a pull request from it has that name. Otherwise null.
+ * mapped: whether remote.<name>.push names ref, which may then be outside refs/heads/.
  */
 export async function pushDestination(cwd, sourceRef, { env = process.env } = {}) {
   if (!String(sourceRef || '').startsWith('refs/heads/')) return null;
@@ -447,12 +466,12 @@ export async function pushDestination(cwd, sourceRef, { env = process.env } = {}
     remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : '';
   }
   if (!remote || remote === '.') return null;
-  // %(push:remoteref) is set only when remote.<name>.push maps this branch.
-  const [mapped, upstream] = (await run(['for-each-ref', '--format=%(push:remoteref)%00%(upstream:remoteref)', sourceRef])).split('\0');
+  const mapping = await pushMapping(run, remote, sourceRef);
+  const upstream = await run(['for-each-ref', '--format=%(upstream:remoteref)', sourceRef]);
   const sameRemote = remote === upstreamRemote && upstream?.startsWith('refs/heads/');
-  const ref = mapped || (sameRemote && ['upstream', 'tracking'].includes(mode) && upstream) || sourceRef;
-  const tracked = !mapped && sameRemote && ['', 'simple'].includes(mode) && upstream !== sourceRef ? upstream : null;
-  return { remote, ref, tracked };
+  const ref = mapping || (sameRemote && ['upstream', 'tracking'].includes(mode) && upstream) || sourceRef;
+  const tracked = !mapping && sameRemote && ['', 'simple'].includes(mode) && upstream !== sourceRef ? upstream : null;
+  return { remote, ref, tracked, mapped: !!mapping };
 }
 
 export async function manualSnapshot(options) {
