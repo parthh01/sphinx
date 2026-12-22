@@ -787,6 +787,7 @@ test('questions ready raise one quiet macOS notification, with text passed as ar
   assert.equal(sent.length, 1);
   assert.equal(sent[0].title, 'Sphinx needs your answers');
   assert.match(sent[0].message, /→ main$/);
+  assert.equal(sent[0].url, f.interview.url, 'the notification opens this page');
   await f.post('answer', { questionId: state.question.id, response: 'Yes, because the insert is unconditional.' });
   assert.equal(sent.length, 1, 'once per check');
   let call;
@@ -794,6 +795,14 @@ test('questions ready raise one quiet macOS notification, with text passed as ar
   assert.equal(notifyDesktop({ title: 'T', message: 'repo"; do shell script "x', env: {}, platform: 'darwin', spawnImpl }), true);
   assert.equal(call[0], '/usr/bin/osascript');
   assert.deepEqual(call[1].slice(-2), ['T', 'repo"; do shell script "x'], 'text is data, never script');
+  const page = 'http://127.0.0.1:4100/token';
+  assert.equal(notifyDesktop({ title: 'T', message: 'M', url: page, env: {}, platform: 'darwin', spawnImpl, exists: file => file === '/usr/local/bin/terminal-notifier' }), true);
+  assert.equal(call[0], '/usr/local/bin/terminal-notifier', 'terminal-notifier posts it when installed');
+  assert.deepEqual(call[1], ['-title', 'T', '-message', 'M', '-open', page], 'clicking it opens the questionnaire');
+  notifyDesktop({ title: 'T', message: 'M', url: page, env: {}, platform: 'darwin', spawnImpl, exists: () => false });
+  assert.equal(call[0], '/usr/bin/osascript', 'osascript without terminal-notifier');
+  notifyDesktop({ title: 'T', message: 'M', env: {}, platform: 'darwin', spawnImpl, exists: () => true });
+  assert.equal(call[0], '/usr/bin/osascript', 'osascript when the page has no URL to open');
   for (const options of [{ platform: 'linux', env: {} }, { platform: 'darwin', env: { SSH_TTY: '/dev/x' } }, { platform: 'darwin', env: { CI: '1' } }]) assert.equal(notifyDesktop({ title: 'T', message: 'M', ...options, spawnImpl: () => assert.fail('must not notify') }), false);
 });
 
