@@ -307,6 +307,8 @@ test('a --base check from a fork stamps the pull request from the fork, by the n
   await git('config', 'remote.pushDefault', 'fork');
   await git('config', 'remote.fork.push', 'refs/heads/local-feature:refs/heads/review-me');
   assert.deepEqual(await checkedPullRequestBranch(base), { ref: 'refs/heads/review-me', headUrl: fork.headUrl }, 'remote.pushDefault and remote.<name>.push');
+  await git('config', 'remote.fork.push', 'refs/heads/local-feature:refs/heads/main');
+  assert.deepEqual(await checkedPullRequestBranch(base), { ref: 'refs/heads/main', headUrl: fork.headUrl }, 'mapped to the fork\'s main, which is not the checked main');
   await git('config', '--unset', 'remote.pushDefault');
   await git('config', '--unset', 'remote.fork.push');
   await git('config', 'branch.local-feature.pushRemote', 'elsewhere');
@@ -344,6 +346,8 @@ test('a pass from sphinx check names the branch as it is on the remote, not by i
   assert.equal(await stampedRef(base), 'refs/heads/local-feature', 'push.default=current: its own name, not cache/local-feature');
   await git('config', 'remote.origin.push', 'refs/heads/local-feature:refs/heads/reviewed');
   assert.equal(await stampedRef(base), 'refs/heads/reviewed', 'a push refspec: where it maps the branch, not cache/reviewed');
+  await git('config', 'remote.origin.push', 'refs/heads/local-feature:refs/for/main');
+  assert.equal(await stampedRef(base), 'refs/heads/local-feature', 'a push refspec outside refs/heads/ names no branch: its own name');
   // A fetch refspec that covers only review leaves %(push) empty; push.default still decides.
   await git('config', '--unset', 'remote.origin.push');
   await git('config', 'remote.origin.fetch', '+refs/heads/review:refs/remotes/origin/review');
