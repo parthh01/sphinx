@@ -815,25 +815,68 @@ test('pushDestination is where git push sends a branch, read from local config a
   assert.equal(await at('refs/heads/topic'), null, 'no remote');
   assert.equal(await at('HEAD'), null);
   await command(cwd, 'remote', 'add', 'upstream', 'git@github.com:acme/widgets.git');
-  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/topic', tracked: null }, 'the only remote');
+  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/topic', tracked: null, mapped: false }, 'the only remote');
   await command(cwd, 'remote', 'add', 'origin', 'git@github.com:me/widgets.git');
-  assert.deepEqual(await at('refs/heads/topic'), { remote: 'origin', ref: 'refs/heads/topic', tracked: null }, 'origin among several');
+  assert.deepEqual(await at('refs/heads/topic'), { remote: 'origin', ref: 'refs/heads/topic', tracked: null, mapped: false }, 'origin among several');
   await command(cwd, 'update-ref', 'refs/remotes/upstream/main', 'HEAD');
   await command(cwd, 'branch', '--set-upstream-to=upstream/main', 'topic');
-  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/topic', tracked: 'refs/heads/main' }, 'the tracked remote; simple keeps the name');
+  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/topic', tracked: 'refs/heads/main', mapped: false }, 'the tracked remote; simple keeps the name');
   await command(cwd, 'config', 'push.default', 'upstream');
-  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/main', tracked: null }, 'push.default upstream goes to the tracked branch');
+  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/main', tracked: null, mapped: false }, 'push.default upstream goes to the tracked branch');
   await command(cwd, 'config', 'push.default', 'current');
-  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/topic', tracked: null });
+  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/topic', tracked: null, mapped: false });
   await command(cwd, 'config', 'push.default', 'nothing');
   assert.equal(await at('refs/heads/topic'), null, 'push.default nothing names no destination');
   await command(cwd, 'config', '--unset', 'push.default');
   await command(cwd, 'config', 'remote.pushDefault', 'origin');
-  assert.deepEqual(await at('refs/heads/topic'), { remote: 'origin', ref: 'refs/heads/topic', tracked: null }, 'remote.pushDefault: tracking upstream says nothing of the name on origin');
+  assert.deepEqual(await at('refs/heads/topic'), { remote: 'origin', ref: 'refs/heads/topic', tracked: null, mapped: false }, 'remote.pushDefault: tracking upstream says nothing of the name on origin');
   await command(cwd, 'config', 'remote.origin.push', 'refs/heads/topic:refs/heads/review-me');
-  assert.deepEqual(await at('refs/heads/topic'), { remote: 'origin', ref: 'refs/heads/review-me', tracked: null }, 'remote.<name>.push maps the name');
+  assert.deepEqual(await at('refs/heads/topic'), { remote: 'origin', ref: 'refs/heads/review-me', tracked: null, mapped: true }, 'remote.<name>.push maps the name');
   await command(cwd, 'config', 'branch.topic.pushRemote', 'upstream');
-  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/topic', tracked: 'refs/heads/main' }, 'branch.<name>.pushRemote wins');
+  assert.deepEqual(await at('refs/heads/topic'), { remote: 'upstream', ref: 'refs/heads/topic', tracked: 'refs/heads/main', mapped: false }, 'branch.<name>.pushRemote wins');
   await command(cwd, 'config', 'branch.topic.pushRemote', '.');
   assert.equal(await at('refs/heads/topic'), null, 'the "." remote');
+});
+
+test('pushDestination follows a push mapping in short or full names to where git push really sends it', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sphinx-push-mapping-')), cwd = join(root, 'work');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const commit = message => command(cwd, '-c', 'user.name=Sphinx', '-c', 'user.email=sphinx@example.invalid', 'commit', '-q', '--allow-empty', '-m', message);
+  await command(root, 'init', '-q', '--bare', 'fork.git');
+  await command(root, 'init', '-q', '-b', 'main', 'work');
+  await commit('start');
+  await command(cwd, 'remote', 'add', 'fork', join(root, 'fork.git'));
+  await command(cwd, 'push', '-q', 'fork', 'main');
+  await command(cwd, 'checkout', '-q', '-b', 'topic');
+  await commit('topic');
+  for (const [refspec, ref] of [
+    ['topic:main', 'refs/heads/main'],
+    ['+topic:main', 'refs/heads/main'],
+    ['refs/heads/topic:main', 'refs/heads/main'],
+    ['topic:refs/heads/main', 'refs/heads/main'],
+    ['refs/heads/topic:refs/heads/main', 'refs/heads/main'],
+    ['topic:team/new', 'refs/heads/team/new'],
+    ['topic:refs/for/main', 'refs/for/main'],
+    ['topic', 'refs/heads/topic'],
+    ['refs/heads/*:refs/heads/me/*', 'refs/heads/me/topic'],
+  ]) {
+    await command(cwd, 'config', 'remote.fork.push', refspec);
+    assert.deepEqual(await pushDestination(cwd, 'refs/heads/topic', { env }), { remote: 'fork', ref, tracked: null, mapped: true }, refspec);
+    assert.ok((await command(cwd, 'push', '--dry-run', '--porcelain')).includes(`refs/heads/topic:${ref}\t`), `git push agrees on ${refspec}`);
+  }
+  // push.default nothing refuses only a branch that no mapping names.
+  await command(cwd, 'config', 'push.default', 'nothing');
+  for (const refspec of ['refs/heads/topic:refs/heads/team/new', 'topic:team/new']) {
+    await command(cwd, 'config', 'remote.fork.push', refspec);
+    assert.deepEqual(await pushDestination(cwd, 'refs/heads/topic', { env }), { remote: 'fork', ref: 'refs/heads/team/new', tracked: null, mapped: true }, `push.default nothing, ${refspec}`);
+    assert.ok((await command(cwd, 'push', '--dry-run', '--porcelain')).includes('refs/heads/topic:refs/heads/team/new\t'), `git push agrees on ${refspec} under push.default nothing`);
+  }
+  await command(cwd, 'config', '--unset', 'remote.fork.push');
+  assert.equal(await pushDestination(cwd, 'refs/heads/topic', { env }), null, 'push.default nothing, no mapping');
+  await command(cwd, 'config', '--unset', 'push.default');
+  await command(cwd, 'config', 'remote.fork.push', 'other:main');
+  assert.deepEqual(await pushDestination(cwd, 'refs/heads/topic', { env }), { remote: 'fork', ref: 'refs/heads/topic', tracked: null, mapped: false }, 'a mapping of another branch');
+  await command(cwd, 'config', '--add', 'remote.fork.push', 'topic:review-me');
+  assert.equal((await pushDestination(cwd, 'refs/heads/topic', { env })).ref, 'refs/heads/review-me', 'among several mappings');
 });

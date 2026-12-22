@@ -160,7 +160,9 @@ const sameRepository = (a, b) => !!a && !!b && [a.host, a.owner, a.repo].join('/
 // remote's push URL, and the branch's name there. A branch pushed under another name than
 // the one Git would pick is named by the branch it tracks on that remote, unless that is
 // the checked branch itself (in a triangular workflow, the branch tracks the branch it
-// merges into). Also returns the tracked branch, as { remote, ref }.
+// merges into). A remote.<name>.push mapping is explicit, so it counts even when it names
+// a fork's branch like the checked one; one outside refs/heads/ names no branch, so the
+// branch keeps its own name. Also returns the tracked branch, as { remote, ref }.
 async function pushedBranch(snapshot, ref) {
   const run = args => gitOutput(snapshot.repoRoot, args);
   const [upstream, upstreamRef] = (await run(['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', ref])).split('\0');
@@ -168,7 +170,7 @@ async function pushedBranch(snapshot, ref) {
   const destination = await pushDestination(snapshot.repoRoot, ref).catch(() => null);
   if (!destination) return { ref, url: null, tracked };
   const base = snapshot.target?.ref;
-  const name = [destination.ref, destination.tracked].find(candidate => candidate && candidate !== ref && candidate !== base) || ref;
+  const name = [destination.ref, destination.tracked].find(candidate => candidate?.startsWith('refs/heads/') && candidate !== ref && (destination.mapped || candidate !== base)) || ref;
   return { ref: name, url: await run(['remote', 'get-url', '--push', destination.remote]) || null, tracked };
 }
 

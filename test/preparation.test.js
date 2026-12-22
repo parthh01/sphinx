@@ -204,6 +204,9 @@ test('the prediction follows push mappings and URLs, and skips a destination it 
   f.git('config', 'remote.origin.push', 'refs/heads/feature:refs/heads/team/feature');
   await prepare();
   assert.equal(f.ensured.at(-1).target.ref, 'refs/heads/team/feature'); assert.equal(f.ensured.at(-1).base, f.base);
+  f.git('config', 'remote.origin.push', 'feature:team/short');
+  await prepare();
+  assert.equal(f.ensured.at(-1).target.ref, 'refs/heads/team/short', 'short names, as git push reads them');
   f.git('config', '--unset', 'remote.origin.push');
   // A first push to two URLs: once the first takes it, Git writes the tracking ref and the second has nothing to check.
   f.git('config', '--add', 'remote.origin.pushurl', f.remoteUrl);
