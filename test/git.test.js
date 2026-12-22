@@ -865,6 +865,16 @@ test('pushDestination follows a push mapping in short or full names to where git
     assert.deepEqual(await pushDestination(cwd, 'refs/heads/topic', { env }), { remote: 'fork', ref, tracked: null, mapped: true }, refspec);
     assert.ok((await command(cwd, 'push', '--dry-run', '--porcelain')).includes(`refs/heads/topic:${ref}\t`), `git push agrees on ${refspec}`);
   }
+  // push.default nothing refuses only a branch that no mapping names.
+  await command(cwd, 'config', 'push.default', 'nothing');
+  for (const refspec of ['refs/heads/topic:refs/heads/team/new', 'topic:team/new']) {
+    await command(cwd, 'config', 'remote.fork.push', refspec);
+    assert.deepEqual(await pushDestination(cwd, 'refs/heads/topic', { env }), { remote: 'fork', ref: 'refs/heads/team/new', tracked: null, mapped: true }, `push.default nothing, ${refspec}`);
+    assert.ok((await command(cwd, 'push', '--dry-run', '--porcelain')).includes('refs/heads/topic:refs/heads/team/new\t'), `git push agrees on ${refspec} under push.default nothing`);
+  }
+  await command(cwd, 'config', '--unset', 'remote.fork.push');
+  assert.equal(await pushDestination(cwd, 'refs/heads/topic', { env }), null, 'push.default nothing, no mapping');
+  await command(cwd, 'config', '--unset', 'push.default');
   await command(cwd, 'config', 'remote.fork.push', 'other:main');
   assert.deepEqual(await pushDestination(cwd, 'refs/heads/topic', { env }), { remote: 'fork', ref: 'refs/heads/topic', tracked: null, mapped: false }, 'a mapping of another branch');
   await command(cwd, 'config', '--add', 'remote.fork.push', 'topic:review-me');

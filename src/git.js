@@ -441,7 +441,8 @@ async function pushMapping(run, remote, sourceRef) {
 
 /**
  * Where git push sends a local branch, from local config and refs only, or null when
- * plain git push names no destination (push.default nothing, no remote, or the "." remote).
+ * plain git push names no destination (push.default nothing without a mapping, no remote, or
+ * the "." remote).
  *
  * remote: branch.<name>.pushRemote, remote.pushDefault, the remote it tracks, then origin
  * or the only remote. ref: the branch there, as remote.<name>.push maps it, or the tracked
@@ -457,7 +458,6 @@ export async function pushDestination(cwd, sourceRef, { env = process.env } = {}
   const run = async args => (await git(cwd, args, { allowFailure: true, env }))?.trim() || '';
   const setting = key => run(['config', '--get', key]);
   const mode = await setting('push.default');
-  if (mode === 'nothing') return null;
   const branch = sourceRef.slice('refs/heads/'.length);
   const upstreamRemote = await setting(`branch.${branch}.remote`);
   let remote = await setting(`branch.${branch}.pushRemote`) || await setting('remote.pushDefault') || upstreamRemote;
@@ -467,6 +467,7 @@ export async function pushDestination(cwd, sourceRef, { env = process.env } = {}
   }
   if (!remote || remote === '.') return null;
   const mapping = await pushMapping(run, remote, sourceRef);
+  if (mode === 'nothing' && !mapping) return null;
   const upstream = await run(['for-each-ref', '--format=%(upstream:remoteref)', sourceRef]);
   const sameRemote = remote === upstreamRemote && upstream?.startsWith('refs/heads/');
   const ref = mapping || (sameRemote && ['upstream', 'tracking'].includes(mode) && upstream) || sourceRef;
