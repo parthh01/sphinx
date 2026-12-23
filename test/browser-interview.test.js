@@ -799,10 +799,25 @@ test('questions ready raise one quiet macOS notification, with text passed as ar
   assert.equal(notifyDesktop({ title: 'T', message: 'M', url: page, env: {}, platform: 'darwin', spawnImpl, exists: file => file === '/usr/local/bin/terminal-notifier' }), true);
   assert.equal(call[0], '/usr/local/bin/terminal-notifier', 'terminal-notifier posts it when installed');
   assert.deepEqual(call[1], ['-title', 'T', '-message', 'M', '-open', page], 'clicking it opens the questionnaire');
-  notifyDesktop({ title: 'T', message: 'M', url: page, env: {}, platform: 'darwin', spawnImpl, exists: () => false });
+  call = undefined;
+  assert.equal(notifyDesktop({ title: 'T', message: 'M', url: page, env: {}, platform: 'darwin', spawnImpl, exists: () => false }), true);
   assert.equal(call[0], '/usr/bin/osascript', 'osascript without terminal-notifier');
-  notifyDesktop({ title: 'T', message: 'M', env: {}, platform: 'darwin', spawnImpl, exists: () => true });
+  call = undefined;
+  assert.equal(notifyDesktop({ title: 'T', message: 'M', env: {}, platform: 'darwin', spawnImpl, exists: () => true }), true);
   assert.equal(call[0], '/usr/bin/osascript', 'osascript when the page has no URL to open');
+  const operationEnv = { HOME: '/Users/me', LANG: 'fr_FR.UTF-8', PATH: '/usr/bin', ANTHROPIC_API_KEY: 'secret' };
+  notifyDesktop({ title: 'T', message: 'M', url: page, env: operationEnv, platform: 'darwin', spawnImpl, exists: () => true });
+  assert.deepEqual(call[2].env, { HOME: '/Users/me', LANG: 'fr_FR.UTF-8' }, 'terminal-notifier gets none of the operation\'s credentials');
+  notifyDesktop({ title: 'T', message: 'M', env: operationEnv, platform: 'darwin', spawnImpl, exists: () => true });
+  assert.equal(call[2].env, operationEnv, 'osascript keeps the operation environment');
+  const spawned = [];
+  const children = [];
+  const failing = (...args) => { spawned.push(args); const child = new EventEmitter(); children.push(child); return child; };
+  assert.equal(notifyDesktop({ title: 'T', message: 'M', url: page, env: {}, platform: 'darwin', spawnImpl: failing, exists: () => true }), true);
+  assert.deepEqual(spawned.map(([command]) => command), ['/opt/homebrew/bin/terminal-notifier']);
+  children[0].emit('error', Object.assign(new Error('spawn EACCES'), { code: 'EACCES' }));
+  assert.deepEqual(spawned.map(([command]) => command), ['/opt/homebrew/bin/terminal-notifier', '/usr/bin/osascript'], 'a terminal-notifier that cannot start falls back to osascript');
+  assert.deepEqual(spawned[1][1].slice(-2), ['T', 'M']);
   for (const options of [{ platform: 'linux', env: {} }, { platform: 'darwin', env: { SSH_TTY: '/dev/x' } }, { platform: 'darwin', env: { CI: '1' } }]) assert.equal(notifyDesktop({ title: 'T', message: 'M', ...options, spawnImpl: () => assert.fail('must not notify') }), false);
 });
 
