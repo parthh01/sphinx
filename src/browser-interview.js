@@ -4,6 +4,7 @@ import { readStats, scoreSummary } from './stats.js';
 import { planProviders } from './evaluator.js';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DISTANCES, loadConfig, policyHash, readJson, repositoryConfigInfo, saveConfig } from './config.js';
 import { revalidateSnapshot, repositoryName } from './git.js';
@@ -32,16 +33,34 @@ const routeName = ({ provider, model }) => [provider === 'openai' ? 'your endpoi
 // The store's busy error tells a terminal to resume the check later; the page has nothing to resume.
 const pageError = error => error?.code === 'SPHINX_SESSION_BUSY' ? 'Another Sphinx process is still using this check. Try again once it finishes.' : error.message;
 
+// Homebrew's terminal-notifier, at its Apple silicon and Intel prefixes. Fixed
+// paths, like osascript's, so a PATH entry cannot stand in for it.
+const TERMINAL_NOTIFIERS = ['/opt/homebrew/bin/terminal-notifier', '/usr/local/bin/terminal-notifier'];
+// All terminal-notifier gets of the operation's environment: the user and locale
+// it posts as, never the credentials Sphinx itself may hold.
+const NOTIFIER_ENV = ['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'];
+const OSASCRIPT_NOTIFICATION = 'on run argv\n  display notification (item 2 of argv) with title (item 1 of argv)\nend run';
+
 /**
  * A quiet macOS notification that questions are waiting, since the page opens
  * in a background tab. Never steals focus; text travels as arguments, never as
  * script. Skipped over SSH, in CI, and off macOS. Never throws.
+ * macOS credits an osascript notification to Script Editor, so clicking it opens
+ * Script Editor. When terminal-notifier is installed and the page's URL is known,
+ * it posts the notification instead, and clicking it opens the questionnaire.
+ * A terminal-notifier that is there but cannot start falls back to osascript.
  */
-export function notifyDesktop({ title, message, env = process.env, platform = process.platform, spawnImpl = spawn } = {}) {
+export function notifyDesktop({ title, message, url, env = process.env, platform = process.platform, spawnImpl = spawn, exists = existsSync } = {}) {
   if (platform !== 'darwin' || offLimits(env) || env.SSH_CONNECTION || env.SSH_TTY) return false;
+  const post = (command, args, childEnv, onError = () => {}) =>
+    spawnImpl(command, args, { env: childEnv, stdio: 'ignore', detached: false }).once?.('error', onError);
+  const osascript = () => post('/usr/bin/osascript', ['-e', OSASCRIPT_NOTIFICATION, String(title), String(message)], env);
   try {
-    const child = spawnImpl('/usr/bin/osascript', ['-e', 'on run argv\n  display notification (item 2 of argv) with title (item 1 of argv)\nend run', String(title), String(message)], { env, stdio: 'ignore', detached: false });
-    child.once?.('error', () => {});
+    const notifier = url && TERMINAL_NOTIFIERS.find(file => exists(file));
+    if (!notifier) { osascript(); return true; }
+    const notifierEnv = Object.fromEntries(NOTIFIER_ENV.filter(name => env[name] !== undefined).map(name => [name, env[name]]));
+    // spawn reports a file it cannot run (no execute bit, a broken install) as an error event, not a throw.
+    post(notifier, ['-title', String(title), '-message', String(message), '-open', String(url)], notifierEnv, () => { try { osascript(); } catch {} });
     return true;
   } catch { return false; }
 }
@@ -476,7 +495,7 @@ export function createBrowserInterview({ env = process.env, signal, timeoutMs = 
         localSignal.throwIfAborted();
         showQuestion(visible); refreshEvidence(request.id);
         // The page opened in a background tab; say once that questions are ready.
-        if (!notified) { notified = true; notify({ title: 'Sphinx needs your answers', message: where, env: operationEnv }); }
+        if (!notified) { notified = true; notify({ title: 'Sphinx needs your answers', message: where, url, env: operationEnv }); }
         // Answers can also arrive from sphinx answer or a terminal check. Follow
         // the saved session so this page, and the Git operation waiting on it, keep up.
         const shown = visible;
@@ -556,7 +575,7 @@ export function createBrowserInterview({ env = process.env, signal, timeoutMs = 
       // A push to several destinations asks once, after the last one passes.
       if (waitingGit && !request.more) {
         // A pass that needed no questions, or a held one, can arrive before anyone looked at the page.
-        if (!notified) notify({ title: `Sphinx: continue the ${op}?`, message: where, env: operationEnv });
+        if (!notified) notify({ title: `Sphinx: continue the ${op}?`, message: where, url, env: operationEnv });
         const consent = await waitForAction({ ...publicFields(visible), repoRoot: request.repoRoot, phase: 'consent', message: `${earlier || result} Continue the ${op}?`, choices: [
           { value: 'proceed', label: `Continue ${op}`, description: `Continue: the ${op} goes through.` },
           { value: 'stop', label: `Stop ${op}`, description: `Stop: it does not go through. ${keptPass(op)}` },
